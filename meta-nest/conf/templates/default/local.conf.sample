@@ -1,0 +1,4 @@
+MACHINE ?= "nest-gen2"
+DISTRO ?= "nest-tiny"
+PACKAGE_CLASSES ?= "package_ipk"
+CONF_VERSION = "2"

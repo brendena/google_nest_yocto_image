@@ -1,0 +1,20 @@
+#!/bin/sh
+# Mount the factory system-config partition read-only. It holds the per-unit
+# Wi-Fi calibration (wl1271-nvs.bin) the stock firmware loads; losing it
+# degrades or breaks Wi-Fi, so this image never mounts it writable.
+
+case "$1" in
+start)
+    grep -q ' /media/system-config ' /proc/mounts && exit 0
+    mkdir -p /media/system-config
+    mount -t jffs2 -o ro /dev/mtdblock10 /media/system-config || \
+        echo "nest-hw: could not mount system-config" >&2
+    if [ -f /media/system-config/wl1271-nvs.bin ] && [ ! -e /lib/firmware/wl1271-nvs.bin ]; then
+        mkdir -p /lib/firmware
+        ln -s /media/system-config/wl1271-nvs.bin /lib/firmware/wl1271-nvs.bin
+    fi
+    ;;
+stop)
+    umount /media/system-config 2>/dev/null
+    ;;
+esac

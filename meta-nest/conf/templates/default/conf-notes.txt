@@ -1,0 +1,4 @@
+Targets:
+    nest-image-initramfs   RAM-only image, booted over USB (safe, nothing written to NAND)
+    nest-image-base        JFFS2 root filesystem for a NAND root slot
+Machines: nest-gen1, nest-gen2
