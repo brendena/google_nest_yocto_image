@@ -1,0 +1,12 @@
+[package]
+name = "nest-loader"
+version = "0.1.0"
+edition = "2021"
+description = "OMAP3 USB BootROM / X-Loader uploader for RAM-booting Nest Gen 1/2"
+license = "GPL-2.0-only"
+
+[dependencies]
+rusb = "0.9"
+
+[profile.release]
+strip = true

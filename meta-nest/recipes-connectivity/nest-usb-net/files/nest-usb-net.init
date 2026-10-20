@@ -1,0 +1,29 @@
+#!/bin/sh
+# Bring up usb0 (CDC-ECM from the dynamic USB gadget) as 192.168.7.2 and
+# serve the host 192.168.7.1. usb0 exists from boot whether or not a host is
+# plugged in, so this does not wait for a link.
+
+PIDFILE=/run/udhcpd-usb0.pid
+
+case "$1" in
+start)
+    ifconfig lo 127.0.0.1 up
+    if ! ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up; then
+        echo "nest-usb-net: no usb0 (kernel without CONFIG_USB_DYNAMIC_ECM?)" >&2
+        exit 1
+    fi
+    start-stop-daemon -S -q -p $PIDFILE -x /usr/sbin/udhcpd -- /etc/udhcpd-usb0.conf
+    ;;
+stop)
+    start-stop-daemon -K -q -p $PIDFILE
+    ifconfig usb0 down 2>/dev/null
+    ;;
+restart)
+    $0 stop
+    $0 start
+    ;;
+*)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac

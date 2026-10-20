@@ -21,7 +21,9 @@ KERNEL_DEVICETREE = ""
 # board variant from the nlmodel environment variable at runtime.
 UBOOT_MACHINE = "diamond"
 
-SERIAL_CONSOLES = "115200;ttyO0"
+# ttyGS0 is the USB CDC-ACM gadget (CONFIG_USB_DYNAMIC_ACM in linux-nest).
+# 2.6.37 can't put the kernel console on it, so it only carries a login.
+SERIAL_CONSOLES = "115200;ttyO0 115200;ttyGS0"
 
 MACHINE_FEATURES = "wifi usbgadget screen"
 MACHINE_EXTRA_RRECOMMENDS = "nest-hw"

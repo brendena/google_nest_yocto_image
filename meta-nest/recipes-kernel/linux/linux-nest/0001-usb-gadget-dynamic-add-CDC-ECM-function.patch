@@ -1,0 +1,125 @@
+From: Nest bring-up <nest@localhost>
+Subject: [PATCH] usb: gadget: dynamic: add a CDC Ethernet (ECM) function
+
+Nest's dynamic composite gadget ships ACM and mass storage functions
+only. Register f_ecm with it the same way f_acm does, and list it in the
+diamond/J49 board function table, so the thermostat exposes usb0 next to
+ttyGS0 and the "Nest" mass storage LUN.
+
+u_ether defaults to fixed locally administered MACs when this is enabled
+so the host-side interface keeps its MAC across reboots.
+
+Upstream-Status: Inappropriate [vendor kernel bring-up]
+---
+diff -ruN a/arch/arm/mach-omap2/board-diamond.c b/arch/arm/mach-omap2/board-diamond.c
+--- a/arch/arm/mach-omap2/board-diamond.c
++++ b/arch/arm/mach-omap2/board-diamond.c
+@@ -1747,6 +1747,9 @@
+ #if defined(CONFIG_USB_DYNAMIC_ACM)
+ 	"acm",
+ #endif
++#if defined(CONFIG_USB_DYNAMIC_ECM)
++	"cdc_ethernet",
++#endif
+ };
+ 
+ static char diamond_serial_number[DIAMOND_USB_SERIAL_STRING_SIZE] = "";
+diff -ruN a/drivers/usb/gadget/f_ecm.c b/drivers/usb/gadget/f_ecm.c
+--- a/drivers/usb/gadget/f_ecm.c
++++ b/drivers/usb/gadget/f_ecm.c
+@@ -25,6 +25,7 @@
+ #include <linux/kernel.h>
+ #include <linux/device.h>
+ #include <linux/etherdevice.h>
++#include <linux/usb/dynamic.h>
+ 
+ #include "u_ether.h"
+ 
+@@ -828,3 +829,28 @@
+ 	}
+ 	return status;
+ }
++
++#ifdef CONFIG_USB_DYNAMIC_ECM
++static u8 ecm_host_ethaddr[ETH_ALEN];
++
++static int ecm_function_bind_config(struct usb_configuration *c)
++{
++	int ret = gether_setup(c->cdev->gadget, ecm_host_ethaddr);
++	if (ret == 0)
++		ret = ecm_bind_config(c, ecm_host_ethaddr);
++	return ret;
++}
++
++/* Must match ecm->port.func.name so the product ID lookup finds it */
++static struct dynamic_usb_function ecm_function = {
++	.name = "cdc_ethernet",
++	.bind_config = ecm_function_bind_config,
++};
++
++static int __init init(void)
++{
++	dynamic_register_function(&ecm_function);
++	return 0;
++}
++module_init(init);
++#endif /* CONFIG_USB_DYNAMIC_ECM */
+diff -ruN a/drivers/usb/gadget/Kconfig b/drivers/usb/gadget/Kconfig
+--- a/drivers/usb/gadget/Kconfig
++++ b/drivers/usb/gadget/Kconfig
+@@ -910,6 +910,15 @@
+ 	  (CDC) abstract control model (ACM) serial function for the dynamic
+ 	  multi-function composite USB gadget driver.
+ 
++config USB_DYNAMIC_ECM
++	boolean "Dynamic Multi-function Composite USB CDC Ethernet (ECM) Function Driver"
++	depends on USB_DYNAMIC && NET
++	help
++	  Provides a dynamically-enabled USB CDC Ethernet (ECM) network
++	  function for the dynamic multi-function composite USB gadget
++	  driver. It shows up as usb0 on the device and is driven by
++	  cdc_ether on a Linux or macOS host.
++
+ config USB_DYNAMIC_MASS_STORAGE
+ 	tristate "Dynamic Multi-function Composite USB Mass Storage Class (MSC) Function Driver"
+ 	depends on USB_DYNAMIC
+diff -ruN a/drivers/usb/gadget/Makefile b/drivers/usb/gadget/Makefile
+--- a/drivers/usb/gadget/Makefile
++++ b/drivers/usb/gadget/Makefile
+@@ -63,4 +63,5 @@
+ obj-$(CONFIG_USB_G_NOKIA)	+= g_nokia.o
+ obj-$(CONFIG_USB_G_WEBCAM)	+= g_webcam.o
+ obj-$(CONFIG_USB_DYNAMIC_ACM)		+= f_acm.o u_serial.o
++obj-$(CONFIG_USB_DYNAMIC_ECM)		+= f_ecm.o u_ether.o
+ obj-$(CONFIG_USB_DYNAMIC_MASS_STORAGE)	+= f_mass_storage.o
+diff -ruN a/drivers/usb/gadget/u_ether.c b/drivers/usb/gadget/u_ether.c
+--- a/drivers/usb/gadget/u_ether.c
++++ b/drivers/usb/gadget/u_ether.c
+@@ -694,13 +694,25 @@
+ 
+ /*-------------------------------------------------------------------------*/
+ 
++#ifdef CONFIG_USB_DYNAMIC_ECM
++/* Fixed, locally administered defaults ("NEST" in the middle octets) so
++ * the host sees the same interface on every boot instead of a random MAC.
++ * u_ether.dev_addr= / u_ether.host_addr= on the command line override them.
++ */
++#define DEFAULT_DEV_ADDR	"02:4e:45:53:54:02"
++#define DEFAULT_HOST_ADDR	"02:4e:45:53:54:01"
++#else
++#define DEFAULT_DEV_ADDR	NULL
++#define DEFAULT_HOST_ADDR	NULL
++#endif
++
+ /* initial value, changed by "ifconfig usb0 hw ether xx:xx:xx:xx:xx:xx" */
+-static char *dev_addr;
++static char *dev_addr = DEFAULT_DEV_ADDR;
+ module_param(dev_addr, charp, S_IRUGO);
+ MODULE_PARM_DESC(dev_addr, "Device Ethernet Address");
+ 
+ /* this address is invisible to ifconfig */
+-static char *host_addr;
++static char *host_addr = DEFAULT_HOST_ADDR;
+ module_param(host_addr, charp, S_IRUGO);
+ MODULE_PARM_DESC(host_addr, "Host Ethernet Address");
+ 

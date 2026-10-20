@@ -9,7 +9,9 @@ LIC_FILES_CHKSUM = "file://COPYING;md5=d7810fab7487fb0aad327b76f1be7cd7"
 
 inherit kernel nest-legacy-toolchain
 
-SRC_URI = "git://github.com/exploiteers/NestDFUAttack.git;protocol=https;branch=master"
+SRC_URI = "git://github.com/exploiteers/NestDFUAttack.git;protocol=https;branch=master \
+    file://0001-usb-gadget-dynamic-add-CDC-ECM-function.patch \
+"
 SRCREV = "930b834b7f1f082b8761aa5c5af765b4b3e99dc9"
 S = "${WORKDIR}/git/Dev/linux"
 
@@ -39,6 +41,14 @@ do_configure:prepend() {
         # its own through INITRAMFS_IMAGE instead.
         sed -i 's|^CONFIG_INITRAMFS_SOURCE=.*|CONFIG_INITRAMFS_SOURCE=""|' ${B}/.config
     fi
+
+    # Add CDC-ACM and CDC-ECM to Nest's dynamic composite gadget, next to
+    # mass storage: /dev/ttyGS0 and usb0 on the Nest, /dev/ttyACM0 and a
+    # cdc_ether interface on the host. USB_DYNAMIC_ECM comes from the patch.
+    for opt in USB_DYNAMIC_ACM USB_DYNAMIC_ECM; do
+        sed -i "/CONFIG_$opt[ =]/d" ${B}/.config
+        echo "CONFIG_$opt=y" >> ${B}/.config
+    done
 }
 
 # The 2.6.37 build system races under parallel make (NoLongerEvil builds -j1).

@@ -10,4 +10,5 @@ RDEPENDS:${PN} = " \
     wpa-supplicant \
     iw \
     nest-hw \
+    nest-usb-net \
 "

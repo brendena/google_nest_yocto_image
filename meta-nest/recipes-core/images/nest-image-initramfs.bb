@@ -7,7 +7,13 @@ PACKAGE_INSTALL = "${VIRTUAL-RUNTIME_base-utils} base-files base-passwd \
     ${VIRTUAL-RUNTIME_dev_manager} ${VIRTUAL-RUNTIME_init_manager} \
     packagegroup-nest-base"
 
-IMAGE_FEATURES = ""
+# Development image: root logs in with no password on ttyO0/ttyGS0 and over
+# ssh on usb0. Setting NEST_ROOT_AUTHORIZED_KEYS in local.conf to a public
+# key file installs it for root and drops allow-empty-password (dropbear's
+# -B), so ssh then needs the key while the serial consoles stay passwordless.
+NEST_ROOT_AUTHORIZED_KEYS ?= ""
+IMAGE_FEATURES = "empty-root-password allow-root-login \
+    ${@'' if d.getVar('NEST_ROOT_AUTHORIZED_KEYS') else 'allow-empty-password'}"
 IMAGE_LINGUAS = ""
 IMAGE_FSTYPES = "${INITRAMFS_FSTYPES}"
 IMAGE_NAME_SUFFIX ?= ""
@@ -23,7 +29,20 @@ inherit core-image
 
 # The kernel only runs an initramfs that has /init; without it the boot falls
 # through to mounting a root device and panics.
+# The kernel also opens /dev/console for init's stdio before devtmpfs is
+# mounted; without the node, init and every rc script run with fds 0-2
+# closed, and scripts using set -e (dropbear's) die on their first echo.
 nest_initramfs_init() {
     ln -sf /sbin/init ${IMAGE_ROOTFS}/init
+    mknod -m 600 ${IMAGE_ROOTFS}/dev/console c 5 1
 }
-ROOTFS_POSTPROCESS_COMMAND += "nest_initramfs_init;"
+ROOTFS_POSTPROCESS_COMMAND += "nest_initramfs_init"
+
+do_rootfs[file-checksums] += "${@'%s:True' % d.getVar('NEST_ROOT_AUTHORIZED_KEYS') if d.getVar('NEST_ROOT_AUTHORIZED_KEYS') else ''}"
+
+nest_root_authorized_keys() {
+    [ -n "${NEST_ROOT_AUTHORIZED_KEYS}" ] || return 0
+    install -d -m 0700 ${IMAGE_ROOTFS}${ROOT_HOME}/.ssh
+    install -m 0600 ${NEST_ROOT_AUTHORIZED_KEYS} ${IMAGE_ROOTFS}${ROOT_HOME}/.ssh/authorized_keys
+}
+ROOTFS_POSTPROCESS_COMMAND += "nest_root_authorized_keys"
