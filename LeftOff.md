@@ -7,10 +7,26 @@
 * got the Uart from the Uart working.  
 * ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@192.168.7.2
     * need to wait currently 30 seconds to allow ssh server time.  Else you'll be rejected for ever 
+* now it boots a program at start!!!!
+    * wifi working
+    * usb working
+    * rotation knob working
+    * piezo sensors working
+
+* working on updating to a newer kernel version
 
 
-* What AI wants to do next
 
-USB networking: add CDC-ECM to the USB gadget next to the serial port, with a static usb0 address, so you can ssh root@192.168.7.2. At this point I'd also set a real root password or add your SSH key.
-Backups over that link: stream nanddump of every partition to your PC. That's much faster and more reliable than over the serial console.
-Bring-up: the display, Wi-Fi with this unit's calibration file, and the sensors.
+
+
+
+
+
+
+* doens't work because it's on the backplate
+    * motion sensing - on the front but routes to the back
+    * tempiture
+    * 
+
+backplate - don't really care about now
+* The backplate: temperature and humidity sensing, plus the relays that switch your heating and cooling. This is the core thermostat function but also the risky one, so keep the Nest off its wall base, or at least have the HVAC breakers off, while we work on it. Stock firmware talks to the backplate's own microcontroller over a serial link, and I'd start by only listening to that link.

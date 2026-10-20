@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Nest Learning Thermostat, 2nd generation ("J49", nlmodel Display-2.x):
+ * TI DM3730 (OMAP3630), 64 MiB RAM, TPS65921 PMIC, 256 MiB NAND.
+ *
+ * Bring-up in progress (docs/mainline-port.md). Described so far: what phase 1
+ * needs to reach a shell over USB. NAND, Wi-Fi, display and inputs are added
+ * from Nest's 2.6.37 board-diamond.c as each phase brings them up.
+ */
+/dts-v1/;
+
+#include "omap36xx.dtsi"
+#include "omap3-nest-j49-pinmux.dtsi"
+
+/ {
+	model = "Nest Learning Thermostat (2nd generation)";
+	compatible = "nest,j49", "ti,omap3630", "ti,omap3";
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x4000000>; /* 64 MiB */
+	};
+
+	chosen {
+		/*
+		 * Put ahead of the bootloader's command line
+		 * (ARM_ATAG_DTB_COMPAT_CMDLINE_EXTEND). Bring-up only: keep the
+		 * clocks and regulators the bootloader left on, since nothing
+		 * here claims them yet.
+		 */
+		bootargs = "clk_ignore_unused regulator_ignore_unused";
+		stdout-path = "serial0:115200n8";
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Crash log that survives a warm reset: a kernel that dies before
+		 * USB comes up leaves its console and oops here, to be read back
+		 * from a RAM-booted known-good image. Kept clear of the RAM-boot
+		 * loads (below 0x81100000) and of the top ~2 MiB, where u-boot
+		 * relocates its code, heap and stack on every boot.
+		 */
+		ramoops@83800000 {
+			compatible = "ramoops";
+			reg = <0x83800000 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+		};
+	};
+};
+
+/*
+ * System timers on sys_ck (19.2 MHz here) instead of 32 KiHz. With the 32k
+ * counter as clocksource, the kernel's timer-jitter entropy can't run, so
+ * the CRNG only initialised from interrupts (234 s into an idle boot) and
+ * anything calling getrandom() (dropbear's key generation) blocked boot
+ * until then. On sys_ck it is ready at ~9 s.
+ * Same arrangement as omap3-beagle-ab4.dts. Costs idle power (sys_ck stays
+ * on); revisit with power management.
+ */
+&counter32k {
+	status = "disabled";
+};
+
+/* Clocksource (always-on gptimer1) */
+&timer1_target {
+	timer@0 {
+		assigned-clock-parents = <&sys_ck>;
+	};
+};
+
+/* Clockevent */
+&timer2_target {
+	ti,no-reset-on-init;
+	ti,no-idle;
+	timer@0 {
+		assigned-clocks = <&gpt2_fck>;
+		assigned-clock-parents = <&sys_ck>;
+	};
+};
+
+&i2c1 {
+	clock-frequency = <2600000>;
+
+	twl: twl@48 {
+		reg = <0x48>;
+		interrupts = <7>; /* SYS_NIRQ cascaded to intc */
+		interrupt-parent = <&intc>;
+	};
+};
+
+#include "twl4030.dtsi"
+
+/*
+ * TPS65921: the TWL4030 subset without audio codec, LED/PWM driver, keypad
+ * matrix or BCI charger (charging is in the USB module). twl-core matches
+ * it by name ("tps65921" -> TPS_SUBSET).
+ */
+&twl {
+	compatible = "ti,tps65921";
+};
+
+&charger {
+	status = "disabled";
+};
+
+&twl_pwmled {
+	status = "disabled";
+};
+
+&twl_keypad {
+	status = "disabled";
+};
+
+/*
+ * twl4030.dtsi gives these fixed or ranged voltages that the regulator core
+ * applies at probe. Stock never configured them, and TI lists them as
+ * missing on the cost-reduced TPS659xx parts, so leave them alone.
+ */
+&vdac {
+	status = "disabled";
+};
+
+&vmmc2 {
+	status = "disabled";
+};
+
+&vsim {
+	status = "disabled";
+};
+
+/* USB OTG port as a peripheral only (the Nest is never a host). */
+&usb_otg_hs {
+	interface-type = <0>;
+	usb-phy = <&usb2_phy>;
+	phys = <&usb2_phy>;
+	phy-names = "usb2-phy";
+	mode = <2>;
+	power = <50>;
+};
+
+/* Brought up in later phases. */
+&mmc1 {
+	status = "disabled";
+};
+
+&mmc2 {
+	status = "disabled";
+};
+
+&mmc3 {
+	status = "disabled";
+};

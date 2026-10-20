@@ -15,8 +15,18 @@ INITSCRIPT_PARAMS = "start 40 S ."
 # ifconfig and udhcpd are busybox applets.
 RDEPENDS:${PN} = "busybox"
 
+# On mainline the gadget (and with it usb0) is set up from userspace first.
+SRC_URI:append:nest-mainline = " file://nest-usb-gadget"
+RDEPENDS:${PN}:append:nest-mainline = " u-boot-fw-utils"
+PACKAGE_ARCH = "${MACHINE_ARCH}"
+
 do_install() {
     install -d ${D}${sysconfdir}/init.d
     install -m 0755 ${WORKDIR}/nest-usb-net.init ${D}${sysconfdir}/init.d/nest-usb-net
     install -m 0644 ${WORKDIR}/udhcpd-usb0.conf ${D}${sysconfdir}/udhcpd-usb0.conf
+}
+
+do_install:append:nest-mainline() {
+    install -d ${D}${sbindir}
+    install -m 0755 ${WORKDIR}/nest-usb-gadget ${D}${sbindir}/nest-usb-gadget
 }

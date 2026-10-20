@@ -1,0 +1,115 @@
+# Porting the Nest Gen 2 to a mainline kernel
+
+Plan and pre-checks, 2026-10-20. Today the image runs Nest's 2.6.37 kernel
+(Nest GPL release for firmware 6.0; even Nest's last release, 6.4, is still
+2.6.37 with only `crypto/` changed). Mainline is at 7.x.
+
+## Why
+
+Most workarounds in this layer exist because the kernel is from 2011:
+
+- no `getrandom()` (3.17+), so OpenSSL 3 hung wpa_supplicant and we had to use
+  its internal crypto;
+- a 2012 compat-wireless stack that modern wpa_supplicant's nl80211 rejects
+  (falls back to wext);
+- a GCC 4.3 legacy toolchain for the kernel;
+- stock binary Wi-Fi modules taken from the NAND backup.
+
+## Binary pieces: can mainline still use them?
+
+| Piece | Status | Detail |
+|---|---|---|
+| Wi-Fi firmware | **OK, replaced** | Mainline wl12xx asks for `ti-connectivity/wl127x-fw-5-sr.bin` / `-mr` / `-plt` and needs ≥ 6.3.10.x.133 (single role). linux-firmware ships `wl127x-fw-5-sr.bin` = **6.3.10.0.142**. Stock's `fw-4` files (Nest build, not byte-identical to linux-firmware's fw-4 = 6.3.5.0.98) are no longer needed, and neither are the stock modules. |
+| Wi-Fi calibration (NVS) | **OK, needs a rename** | Unit-specific `/media/system-config/wl12xx-nvs.bin`, 912 bytes. Mainline's `struct wl1271_nvs_file` is unchanged: `WL12XX_NVS_FEM_MODULE_COUNT` = 2, so 912 bytes (same field layout as 2.6.37). Mainline requests **`ti-connectivity/wl127x-nvs.bin`**. **Trap:** linux-firmware ships a generic `wl127x-nvs.bin` under that exact name. Don't install it; link the name to the unit's file. |
+| NAND ECC | **Unverified, test before any write** | Nest uses `OMAP_ECC_BCH4_CODE_HW` (4-bit BCH, GPMC hardware) with the TI 2.6.37 driver's OOB layout. Mainline supports BCH4 on OMAP3 (hardware syndrome, software correction), but byte placement and erased-page handling may differ. Gate: mainline must read system-config, scratch and root0 **read-only** with no ECC errors before it writes anything. |
+| Bootloaders | OK | x-loader and u-boot are built from source. Stock u-boot 2012.10 passes ATAGs, so the kernel needs `ARM_APPENDED_DTB` + `ARM_ATAG_DTB_COMPAT` (DT appended to zImage, wrapped as a uImage). Both RAM boot and `nandboot1` stay as they are. |
+| Backplate MCU firmware | Not touched | Lives on the MCU; we only talk serial. |
+| Other blobs | None | No DSP/SGX use. Panel, ring sensor, backlight, PMIC and piezo need no firmware. |
+
+## Hardware and drivers
+
+| Part | Mainline | Work |
+|---|---|---|
+| SoC DM3730 (OMAP3630) | `omap36xx.dtsi` | New `j49` board DT |
+| PMIC TPS65921 (TWL4030 family) | `twl4030` core, power button, MADC (IIO), USB PHY | Check TPS65921-specific DT/regulator support |
+| USB OTG (MUSB) | `musb` + configfs gadget | ACM + ECM via configfs replaces Nest's "dynamic" gadget |
+| NAND Micron 256 MiB 16-bit | `omap2` NAND + GPMC | BCH4 settings, 15 partitions in DT (see gate above) |
+| Wi-Fi wl1271 on MMC2/SDIO | `wlcore`/`wl12xx` | DT node, 26 MHz ref clock, IRQ GPIO, vmmc2 |
+| Display Tianma TM025ZDZ01, DPI + SPI init | omapdrm + DPI | **Port panel driver** (SPI init sequence) from Nest source; `/dev/fb0` via fbdev emulation |
+| Backlight LM3530 (I²C3 0x36) | `leds-lm3530` (LED class) | Wire as backlight (`led-backlight`) or drive the LED directly |
+| Ring ADBS-A330 (I²C2 0x57) | none | **New input driver**, port from Nest source |
+| Display press | `twl4030-pwrbutton` | DT only |
+| Piezo | `pwm-beeper` + OMAP dmtimer PWM | DT only |
+| Battery voltage | `twl4030-madc` IIO channel 0 | `nest-status` reads IIO instead of hwmon (×3 divider stays) |
+| Backplate UART3 (`ttyO2` today) | `8250_omap` (`ttyS2`) | Device name changes |
+
+## Debugging without a console
+
+So far all console access has been over USB (`ttyGS0`). If the board's
+hardware UART (`ttyO0`) can be reached through test pads with a 1.8 V
+adapter, early boot messages become visible and everything below gets easier.
+Without it, a failed boot is invisible until USB gadget comes up, and stock
+u-boot blanks `console=` anyway when booting from NAND. Plan:
+
+1. **Bring up USB gadget (ACM + ECM) first**, built in, so a booting kernel
+   looks like today's image (serial on `ttyACM0`, ssh on 192.168.7.2).
+2. **ramoops** in a reserved RAM region (1 MiB at `0x83800000`): a panicking
+   mainline kernel leaves its log in RAM. After a warm reset, RAM-boot the
+   known-good 2.6.37 image and read the region through `/dev/mem`. The region
+   avoids the RAM-boot loads (below `0x81100000`) and the top ~2 MiB, where
+   u-boot relocates itself on every boot. The 2.6.37 kernel must not allocate
+   over it before it is read: boot it with `mem=56M` for that.
+3. Always test by **RAM boot** first (DFU loader). `boot1`/`bootcmd` stay on
+   the working 2.6.37 image until mainline is solid.
+
+## Phases
+
+0. **Recipe and toolchain.** `linux-nest-mainline` built from a chosen
+   stable/LTS release with the normal Yocto GCC (no legacy toolchain), a small
+   config (`omap2plus_defconfig` trimmed), DT appended, uImage. Size budget:
+   kernel + initramfs must fit `boot1` (8 MiB) and the RAM-boot load window.
+   *Done:* `MACHINE=nest-gen2-mainline bitbake virtual/kernel` builds Linux
+   6.18.57 (`linux-nest-mainline`), `omap3-nest-j49.dtb` and
+   `uImage-initramfs-nest-gen2-mainline.bin` (6.6 MiB). `MODULES` stays on
+   so omap2plus's `=m` drivers are not forced in (with it off the image was
+   8.7 MiB); `do_configure` fails if any fragment option doesn't stick.
+1. **Boot to userspace over USB.** DT with SoC, RAM, PMIC, MUSB; configfs ACM +
+   ECM; ramoops. Success = `ssh root@192.168.7.2` on mainline.
+   *Done:* RAM-booted 6.18.57 enumerates as 2464:0002 with the old MACs
+   (host side `enx024e45535401`, `ttyACM0`), ssh is up ~21 s after boot.
+   `nest-usb-gadget` (installed by `nest-usb-net` on `nest-mainline`) builds
+   the configfs gadget; the USB serial number comes from u-boot's `serial#`
+   and stays empty until NAND is readable (phase 2). Fixes found on the way:
+   - The 32 KiHz clocksource starved the CRNG (ready at 234 s, dropbear's key
+     generation blocked boot); system timers now run on sys_ck, ready at
+     ~9 s. Costs idle power; revisit with power management.
+   - `vdac`, `vmmc2` and `vsim` are disabled in the DT: stock never set them,
+     mainline would have applied twl4030.dtsi's voltages.
+   - A soft `reboot` doesn't reach the boot ROM's USB window; RAM boots need
+     the display held for a hardware reset.
+
+   Open: the CPU runs at ~300 MHz because cpufreq has no `cpu0` supply
+   (`cpu0-supply = <&vcc>` would enable DVFS, i.e. VDD1 voltage changes).
+2. **NAND read-only (gate).** BCH4 config; read every partition and compare
+   against `backups/nand-02AA01AC22140223-20261020-062914`; mount system-config
+   and scratch read-only. No writes until clean.
+3. **Wi-Fi.** wl12xx + linux-firmware fw-5 + NVS link; wpa_supplicant on
+   nl80211 with OpenSSL (getrandom exists).
+4. **Display.** omapdrm, DPI, ported Tianma panel driver, LM3530 backlight;
+   `nest-status` on `/dev/fb0`.
+5. **Inputs and sound.** Power button, ported ADBS-A330 driver, pwm-beeper.
+   `nest-status` keeps its own 16-byte `input_event`: 32-bit ARM kernels
+   still send 32-bit seconds, while musl's `time_t` is 64-bit.
+6. **Battery and /data.** MADC via IIO; mount scratch read-write once phase 2
+   has passed.
+7. **NAND boot.** `nest-boot flash` the mainline image into `boot1` once all
+   of the above work from RAM.
+8. **Yocto upgrade** (scarthgap → wrynose) becomes straightforward.
+
+## Sources
+
+- Mainline: `drivers/net/wireless/ti/wl12xx/{main.c,wl12xx.h}`,
+  `wlcore/{ini.h,sdio.c}`.
+- linux-firmware `ti-connectivity/` (GitLab mirror).
+- Nest 2.6.37: `arch/arm/mach-omap2/board-diamond.c` (ECC `OMAP_ECC_BCH4_CODE_HW`,
+  partitions, devices), `drivers/net/wireless/wl12xx/wl1271_ini.h`.

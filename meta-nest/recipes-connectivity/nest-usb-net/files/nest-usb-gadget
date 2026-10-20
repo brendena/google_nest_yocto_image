@@ -1,0 +1,53 @@
+#!/bin/sh
+# Mainline kernels have no built-in composite gadget, so build the one the
+# 2.6.37 "dynamic" gadget presented through configfs: CDC-ACM (ttyGS0) and
+# CDC-ECM (usb0) with the same IDs, strings and MAC addresses, so the host
+# still sees ttyACM0 and enx024e45535401. Stock's mass-storage function is
+# left out.
+
+G=/sys/kernel/config/usb_gadget/nest
+
+[ -d $G ] && exit 0
+
+grep -q ' /sys/kernel/config ' /proc/mounts || \
+    mount -t configfs configfs /sys/kernel/config || exit 1
+
+# The UDC appears once musb and the TWL4030 PHY have probed.
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    udc=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+    [ -n "$udc" ] && break
+    sleep 1
+done
+if [ -z "$udc" ]; then
+    echo "nest-usb-gadget: no USB device controller" >&2
+    exit 1
+fi
+
+mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 \
+    $G/functions/acm.GS0 $G/functions/ecm.usb0 || exit 1
+
+echo 0x2464 > $G/idVendor
+echo 0x0002 > $G/idProduct
+echo 0x0200 > $G/bcdUSB
+# Composite with an interface association (f_acm adds one).
+echo 0xef > $G/bDeviceClass
+echo 0x02 > $G/bDeviceSubClass
+echo 0x01 > $G/bDeviceProtocol
+echo "Nest" > $G/strings/0x409/manufacturer
+echo "Learning Thermostat" > $G/strings/0x409/product
+# u-boot keeps the unit serial in its environment (stock passes it in an
+# ATAG that mainline ignores); readable once NAND is enabled.
+serial=$(fw_printenv -n 'serial#' 2>/dev/null)
+[ -n "$serial" ] && echo "$serial" > $G/strings/0x409/serialnumber
+
+echo "ACM + ECM" > $G/configs/c.1/strings/0x409/configuration
+echo 0xc0 > $G/configs/c.1/bmAttributes
+echo 500 > $G/configs/c.1/MaxPower
+
+echo 02:4e:45:53:54:02 > $G/functions/ecm.usb0/dev_addr
+echo 02:4e:45:53:54:01 > $G/functions/ecm.usb0/host_addr
+
+ln -s $G/functions/acm.GS0 $G/configs/c.1/
+ln -s $G/functions/ecm.usb0 $G/configs/c.1/
+
+echo "$udc" > $G/UDC

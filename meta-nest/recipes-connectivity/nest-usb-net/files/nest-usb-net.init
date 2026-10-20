@@ -1,5 +1,5 @@
 #!/bin/sh
-# Bring up usb0 (CDC-ECM from the dynamic USB gadget) as 192.168.7.2 and
+# Bring up usb0 (CDC-ECM from the USB gadget) as 192.168.7.2 and
 # serve the host 192.168.7.1. usb0 exists from boot whether or not a host is
 # plugged in, so this does not wait for a link.
 
@@ -8,8 +8,10 @@ PIDFILE=/run/udhcpd-usb0.pid
 case "$1" in
 start)
     ifconfig lo 127.0.0.1 up
+    # Mainline builds the gadget in configfs; the 2.6.37 kernel has it built in.
+    [ -x /usr/sbin/nest-usb-gadget ] && /usr/sbin/nest-usb-gadget
     if ! ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up; then
-        echo "nest-usb-net: no usb0 (kernel without CONFIG_USB_DYNAMIC_ECM?)" >&2
+        echo "nest-usb-net: no usb0 (no ECM function in the USB gadget?)" >&2
         exit 1
     fi
     start-stop-daemon -S -q -p $PIDFILE -x /usr/sbin/udhcpd -- /etc/udhcpd-usb0.conf
