@@ -14,5 +14,7 @@ RDEPENDS:${PN} = " \
     nest-boot \
     nest-usb-net \
     nest-wifi \
+    nest-time \
+    avahi-daemon \
     nest-status \
 "

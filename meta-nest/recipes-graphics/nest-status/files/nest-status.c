@@ -1,8 +1,9 @@
 /*
  * nest-status: status pages and ring control on the Nest's round display.
  *
- * Draws straight to /dev/fb0. The network page shows hostname, Wi-Fi network,
- * address and signal, the USB address and uptime, inside a ring coloured by
+ * Draws straight to /dev/fb0. The network page shows the time (once NTP has
+ * set the clock), hostname, Wi-Fi network, address and signal, the USB
+ * address and uptime, inside a ring coloured by
  * Wi-Fi state (green: connected with an address, amber: associated but no
  * address yet, red: not connected); the system page shows load, memory and
  * kernel. Turning the ring sets the backlight (with a tick from the piezo and
@@ -230,6 +231,17 @@ static void fit(char *dst, size_t size, const char *s, int max)
 }
 
 /* ---- status gathering ---- */
+
+/* Local time formatted with fmt, or "" while the clock is unset (pre-NTP). */
+static void clock_text(char *out, size_t size, const char *fmt)
+{
+	time_t now = time(NULL);
+	struct tm tm;
+
+	out[0] = '\0';
+	if (localtime_r(&now, &tm) && tm.tm_year + 1900 >= 2024)
+		strftime(out, size, fmt, &tm);
+}
 
 static int ipv4(int sock, const char *ifname, char *out)
 {
@@ -472,6 +484,9 @@ static void draw_network(const struct fb *fb, const struct status *st)
 		state = RED;
 	arc(fb, 152, 157, 1.0, state, state);
 
+	clock_text(line, sizeof(line), "%H:%M");
+	text(fb, 28, 1, GREY, line);
+
 	fit(name, sizeof(name), st->hostname, 12);
 	text(fb, 52, 2, WHITE, name);
 
@@ -526,6 +541,9 @@ static void draw_system(const struct fb *fb, const struct status *st)
 		snprintf(line, sizeof(line), "up %ldh %02ldm", st->uptime / 3600,
 			 st->uptime % 3600 / 60);
 	text(fb, 204, 1, GREY, line);
+
+	clock_text(line, sizeof(line), "%a %d %b %Y");
+	text(fb, 230, 1, GREY, line);
 }
 
 static void draw_brightness(const struct fb *fb, int step)

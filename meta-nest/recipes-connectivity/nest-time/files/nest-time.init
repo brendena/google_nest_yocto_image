@@ -1,0 +1,24 @@
+#!/bin/sh
+# Keep the clock set over NTP. busybox ntpd resolves the pool again on its
+# own if DNS isn't up yet when it starts. Until the first sync the clock
+# starts at 1970.
+
+PIDFILE=/run/ntpd.pid
+
+case "$1" in
+start)
+    start-stop-daemon -S -q -p $PIDFILE -x /usr/sbin/ntpd -- \
+        -p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org
+    ;;
+stop)
+    start-stop-daemon -K -q -p $PIDFILE
+    ;;
+restart)
+    $0 stop
+    $0 start
+    ;;
+*)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac

@@ -10,6 +10,12 @@ CONF_VERSION = "2"
 #NEST_WIFI_SSID = "MyNetwork"
 #NEST_WIFI_PSK = "my passphrase"
 
+# Timezone for the clock (set over NTP by nest-time). tzdata-core carries the
+# major zones, e.g. America/New_York, America/Chicago, America/Denver,
+# America/Los_Angeles, Europe/London; others need their tzdata-<region>
+# package added to the image.
+#DEFAULT_TIMEZONE = "America/New_York"
+
 # Optional: public key installed for root; ssh then requires it (serial
 # consoles stay passwordless).
 #NEST_ROOT_AUTHORIZED_KEYS = "/home/me/.ssh/id_ed25519.pub"
