@@ -1,7 +1,7 @@
-SUMMARY = "Network status screen for the Nest's round display"
-DESCRIPTION = "Draws hostname, Wi-Fi network, address and signal, the USB \
-address and uptime to /dev/fb0 every few seconds, inside a ring coloured by \
-Wi-Fi state."
+SUMMARY = "Status pages and ring control for the Nest's round display"
+DESCRIPTION = "Draws network and system status pages to /dev/fb0. Turning \
+the ring sets the backlight, a short press switches pages and a long press \
+turns the screen off."
 # GPL because the bitmap font comes from the kernel's console fonts.
 LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171dd6425610833a22dbe6"
@@ -14,7 +14,7 @@ INITSCRIPT_NAME = "nest-status"
 INITSCRIPT_PARAMS = "start 50 S ."
 
 do_compile() {
-    ${CC} ${CFLAGS} ${LDFLAGS} -Wall -o nest-status nest-status.c
+    ${CC} ${CFLAGS} ${LDFLAGS} -Wall -o nest-status nest-status.c -lm
 }
 
 do_install() {

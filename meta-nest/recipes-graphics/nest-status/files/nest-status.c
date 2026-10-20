@@ -1,42 +1,76 @@
 /*
- * nest-status: show the Nest's network status on its round 320x320 display.
+ * nest-status: status pages and ring control on the Nest's round display.
  *
- * Draws straight to /dev/fb0 every few seconds: hostname, Wi-Fi network,
+ * Draws straight to /dev/fb0. The network page shows hostname, Wi-Fi network,
  * address and signal, the USB address and uptime, inside a ring coloured by
  * Wi-Fi state (green: connected with an address, amber: associated but no
- * address yet, red: not connected). The virtual console is switched to
- * graphics mode so fbcon's cursor, login prompt and blanking stay off the
- * screen; it is switched back on exit.
+ * address yet, red: not connected); the system page shows load, memory and
+ * kernel. Turning the ring sets the backlight (with a tick from the piezo and
+ * an arc showing the level), a short press of the display switches pages, a
+ * long press turns the screen off, and any touch turns it back on.
+ *
+ * The virtual console is switched to graphics mode so fbcon's cursor, login
+ * prompt and blanking stay off the screen; it is switched back on exit.
  *
  * SPDX-License-Identifier: GPL-2.0-only (the font comes from the kernel)
  */
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/utsname.h>
 #include <linux/fb.h>
+#include <linux/input.h>
 #include <linux/kd.h>
 #include <linux/wireless.h>
 
 #include "font8x16.h"
 
-#define REFRESH_SECONDS	5
+#define REFRESH_MS		5000
+#define OVERLAY_MS		1500	/* brightness arc stays up this long */
+#define LONG_PRESS_MS		1000
+#define RING_COUNTS_PER_STEP	540	/* ~24 steps per turn (~13000 counts) */
+#define BRIGHTNESS_STEPS	24
+#define TICK_HZ			3000
+#define TICK_US			4000
+
+#define RING_NAME	"avago-adbs-a330"
+#define BUTTON_NAME	"twl4030_pwrbutton"
+#define BEEPER_NAME	"pwm-beeper"
 
 #define WHITE	0xffffff
 #define GREY	0x9a9a9a
+#define DIM	0x303030
 #define GREEN	0x3ccf6e
 #define AMBER	0xf0b030
 #define RED	0xe04848
+
+enum page { PAGE_NETWORK, PAGE_SYSTEM, PAGE_COUNT };
+
+/*
+ * The 2.6.37 kernel's input_event: a 32-bit timeval. musl's struct
+ * input_event uses a 64-bit time_t on 32-bit ARM and is 24 bytes, so it
+ * cannot be used to read or write this kernel's 16-byte events.
+ */
+struct raw_event {
+	uint32_t sec, usec;
+	uint16_t type, code;
+	int32_t value;
+};
 
 struct fb {
 	int fd;
@@ -53,6 +87,14 @@ struct status {
 	char usb_ip[INET_ADDRSTRLEN];
 	int signal_dbm;		/* 0 when unknown */
 	long uptime;
+	double load1;
+	long mem_free_kb, mem_total_kb;
+	char kernel[80];
+};
+
+struct backlight {
+	char path[300];		/* .../brightness, empty when there is none */
+	int max;
 };
 
 static volatile sig_atomic_t stop;
@@ -62,6 +104,16 @@ static void on_signal(int sig)
 	(void)sig;
 	stop = 1;
 }
+
+static long long now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* ---- framebuffer drawing ---- */
 
 static uint32_t pack(const struct fb *fb, uint32_t rgb)
 {
@@ -112,16 +164,27 @@ static void put(const struct fb *fb, int x, int y, uint32_t px)
 		fb->canvas[y * fb->var.xres + x] = px;
 }
 
-static void ring(const struct fb *fb, int r_in, int r_out, uint32_t rgb)
+/*
+ * Ring between r_in and r_out. Pixels from 12 o'clock clockwise up to
+ * fraction of a turn get rgb, the rest get rest_rgb.
+ */
+static void arc(const struct fb *fb, int r_in, int r_out, double fraction,
+		uint32_t rgb, uint32_t rest_rgb)
 {
 	int cx = fb->var.xres / 2, cy = fb->var.yres / 2, x, y;
-	uint32_t px = pack(fb, rgb);
+	uint32_t on = pack(fb, rgb), off = pack(fb, rest_rgb);
 
-	for (y = 0; y < (int)fb->var.yres; y++)
-		for (x = 0; x < (int)fb->var.xres; x++) {
-			int d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-			if (d2 >= r_in * r_in && d2 <= r_out * r_out)
-				put(fb, x, y, px);
+	for (y = cy - r_out; y <= cy + r_out; y++)
+		for (x = cx - r_out; x <= cx + r_out; x++) {
+			int dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+			double a;
+
+			if (d2 < r_in * r_in || d2 > r_out * r_out)
+				continue;
+			a = atan2(dx, -dy);	/* 0 at 12 o'clock, clockwise */
+			if (a < 0)
+				a += 2 * M_PI;
+			put(fb, x, y, a <= fraction * 2 * M_PI ? on : off);
 		}
 }
 
@@ -151,6 +214,17 @@ static void text(const struct fb *fb, int y, int scale, uint32_t rgb,
 			}
 	}
 }
+
+/* Fit s into max characters, ending in "..." when it is cut. */
+static void fit(char *dst, size_t size, const char *s, int max)
+{
+	if ((int)strlen(s) <= max)
+		snprintf(dst, size, "%s", s);
+	else
+		snprintf(dst, size, "%.*s...", max - 3, s);
+}
+
+/* ---- status gathering ---- */
 
 static int ipv4(int sock, const char *ifname, char *out)
 {
@@ -204,8 +278,27 @@ static int signal_dbm(const char *ifname)
 	return dbm;
 }
 
+static long meminfo_kb(const char *key)
+{
+	char line[128];
+	long kb = 0;
+	size_t len = strlen(key);
+	FILE *f = fopen("/proc/meminfo", "r");
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+		if (strncmp(line, key, len) == 0 && line[len] == ':') {
+			kb = strtol(line + len + 1, NULL, 10);
+			break;
+		}
+	fclose(f);
+	return kb;
+}
+
 static void gather(int sock, struct status *st)
 {
+	struct utsname un;
 	FILE *f;
 	double up = 0;
 
@@ -216,6 +309,7 @@ static void gather(int sock, struct status *st)
 	ipv4(sock, "wlan0", st->wlan_ip);
 	ipv4(sock, "usb0", st->usb_ip);
 	st->signal_dbm = st->ssid[0] ? signal_dbm("wlan0") : 0;
+
 	f = fopen("/proc/uptime", "r");
 	if (f) {
 		if (fscanf(f, "%lf", &up) != 1)
@@ -223,23 +317,120 @@ static void gather(int sock, struct status *st)
 		fclose(f);
 	}
 	st->uptime = (long)up;
-}
 
-/* Fit s into max characters, ending in "..." when it is cut. */
-static void fit(char *dst, size_t size, const char *s, int max)
-{
-	if ((int)strlen(s) <= max)
-		snprintf(dst, size, "%s", s);
+	st->load1 = 0;
+	f = fopen("/proc/loadavg", "r");
+	if (f) {
+		if (fscanf(f, "%lf", &st->load1) != 1)
+			st->load1 = 0;
+		fclose(f);
+	}
+	st->mem_total_kb = meminfo_kb("MemTotal");
+	st->mem_free_kb = meminfo_kb("MemFree") + meminfo_kb("Buffers") +
+			  meminfo_kb("Cached");
+
+	if (uname(&un) == 0)
+		snprintf(st->kernel, sizeof(st->kernel), "Linux %s", un.release);
 	else
-		snprintf(dst, size, "%.*s...", max - 3, s);
+		st->kernel[0] = '\0';
 }
 
-static void render(const struct fb *fb, const struct status *st)
+/* ---- backlight, input and piezo ---- */
+
+static void backlight_find(struct backlight *bl)
+{
+	DIR *d = opendir("/sys/class/backlight");
+	struct dirent *e;
+	char path[300];
+	FILE *f;
+
+	bl->path[0] = '\0';
+	bl->max = 0;
+	if (!d)
+		return;
+	while ((e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "/sys/class/backlight/%s/max_brightness",
+			 e->d_name);
+		f = fopen(path, "r");
+		if (f) {
+			if (fscanf(f, "%d", &bl->max) == 1 && bl->max > 0)
+				snprintf(bl->path, sizeof(bl->path),
+					 "/sys/class/backlight/%s/brightness", e->d_name);
+			fclose(f);
+		}
+		if (bl->path[0])
+			break;
+	}
+	closedir(d);
+}
+
+static int backlight_get(const struct backlight *bl)
+{
+	int level = -1;
+	FILE *f = bl->path[0] ? fopen(bl->path, "r") : NULL;
+
+	if (f) {
+		if (fscanf(f, "%d", &level) != 1)
+			level = -1;
+		fclose(f);
+	}
+	return level;
+}
+
+static void backlight_set(const struct backlight *bl, int level)
+{
+	FILE *f = bl->path[0] ? fopen(bl->path, "w") : NULL;
+
+	if (f) {
+		fprintf(f, "%d\n", level);
+		fclose(f);
+	}
+}
+
+/* Open the /dev/input/event* device whose name is name; -1 if none. */
+static int input_open(const char *name, int flags)
+{
+	char path[32], dev_name[64];
+	int i, fd;
+
+	for (i = 0; i < 16; i++) {
+		snprintf(path, sizeof(path), "/dev/input/event%d", i);
+		fd = open(path, flags);
+		if (fd < 0)
+			continue;
+		memset(dev_name, 0, sizeof(dev_name));
+		if (ioctl(fd, EVIOCGNAME(sizeof(dev_name) - 1), dev_name) >= 0 &&
+		    strcmp(dev_name, name) == 0)
+			return fd;
+		close(fd);
+	}
+	fprintf(stderr, "no input device named %s\n", name);
+	return -1;
+}
+
+static void beep(int fd, int hz)
+{
+	struct raw_event ev = { 0, 0, EV_SND, SND_TONE, hz };
+
+	if (fd >= 0 && write(fd, &ev, sizeof(ev)) < 0)
+		perror("beeper");
+}
+
+static void tick(int fd)
+{
+	beep(fd, TICK_HZ);
+	usleep(TICK_US);
+	beep(fd, 0);
+}
+
+/* ---- pages ---- */
+
+static void draw_network(const struct fb *fb, const struct status *st)
 {
 	char line[64], name[40];
 	uint32_t state, level;
-
-	memset(fb->canvas, 0, fb->var.xres * fb->var.yres * sizeof(uint32_t));
 
 	if (st->ssid[0] && st->wlan_ip[0])
 		state = GREEN;
@@ -247,7 +438,7 @@ static void render(const struct fb *fb, const struct status *st)
 		state = AMBER;
 	else
 		state = RED;
-	ring(fb, 152, 157, state);
+	arc(fb, 152, 157, 1.0, state, state);
 
 	fit(name, sizeof(name), st->hostname, 12);
 	text(fb, 52, 2, WHITE, name);
@@ -278,7 +469,53 @@ static void render(const struct fb *fb, const struct status *st)
 		snprintf(line, sizeof(line), "up %ldh %02ldm", st->uptime / 3600,
 			 st->uptime % 3600 / 60);
 	text(fb, 222, 1, GREY, line);
+}
 
+static void draw_system(const struct fb *fb, const struct status *st)
+{
+	char line[64];
+
+	arc(fb, 152, 157, 1.0, GREY, GREY);
+	text(fb, 52, 2, WHITE, "system");
+
+	snprintf(line, sizeof(line), "load %.2f", st->load1);
+	text(fb, 106, 2, WHITE, line);
+
+	snprintf(line, sizeof(line), "%ld / %ld MB free", st->mem_free_kb / 1024,
+		 st->mem_total_kb / 1024);
+	text(fb, 152, 1, GREY, line);
+
+	text(fb, 178, 1, GREY, st->kernel);
+
+	if (st->uptime >= 86400)
+		snprintf(line, sizeof(line), "up %ldd %ldh", st->uptime / 86400,
+			 st->uptime % 86400 / 3600);
+	else
+		snprintf(line, sizeof(line), "up %ldh %02ldm", st->uptime / 3600,
+			 st->uptime % 3600 / 60);
+	text(fb, 204, 1, GREY, line);
+}
+
+static void draw_brightness(const struct fb *fb, int step)
+{
+	char line[16];
+
+	arc(fb, 146, 157, (double)step / BRIGHTNESS_STEPS, WHITE, DIM);
+	snprintf(line, sizeof(line), "%d%%", step * 100 / BRIGHTNESS_STEPS);
+	text(fb, 120, 4, WHITE, line);
+	text(fb, 196, 1, GREY, "brightness");
+}
+
+static void render(const struct fb *fb, const struct status *st,
+		   enum page page, int overlay_step)
+{
+	memset(fb->canvas, 0, fb->var.xres * fb->var.yres * sizeof(uint32_t));
+	if (overlay_step >= 0)
+		draw_brightness(fb, overlay_step);
+	else if (page == PAGE_SYSTEM)
+		draw_system(fb, st);
+	else
+		draw_network(fb, st);
 	fb_flush(fb);
 }
 
@@ -287,7 +524,12 @@ int main(int argc, char **argv)
 	const char *dev = argc > 1 ? argv[1] : "/dev/fb0";
 	struct fb fb;
 	struct status st;
-	int sock, tty;
+	struct backlight bl;
+	struct pollfd pfd[2];
+	enum page page = PAGE_NETWORK;
+	long long next_refresh = 0, overlay_until = 0, pressed_at = -1, t;
+	int sock, tty, ring, button, beeper, step, ring_acc = 0;
+	int screen_on = 1, swallow_release = 0, dirty = 1, level;
 
 	if (fb_open(&fb, dev) < 0)
 		return 1;
@@ -302,15 +544,112 @@ int main(int argc, char **argv)
 	if (tty >= 0 && ioctl(tty, KDSETMODE, KD_GRAPHICS) < 0)
 		perror("KDSETMODE");
 
+	ring = input_open(RING_NAME, O_RDONLY | O_NONBLOCK);
+	button = input_open(BUTTON_NAME, O_RDONLY | O_NONBLOCK);
+	beeper = input_open(BEEPER_NAME, O_WRONLY);
+
+	backlight_find(&bl);
+	level = backlight_get(&bl);
+	step = bl.max > 0 && level >= 0 ?
+	       (level * BRIGHTNESS_STEPS + bl.max / 2) / bl.max : BRIGHTNESS_STEPS;
+	if (step < 1)
+		step = 1;
+
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 
+	pfd[0].fd = ring;
+	pfd[0].events = POLLIN;
+	pfd[1].fd = button;
+	pfd[1].events = POLLIN;
+
 	while (!stop) {
-		gather(sock, &st);
-		render(&fb, &st);
-		sleep(REFRESH_SECONDS);
+		struct raw_event ev;
+		long long wait;
+
+		t = now_ms();
+		if (t >= next_refresh) {
+			gather(sock, &st);
+			next_refresh = t + REFRESH_MS;
+			dirty = 1;
+		}
+		if (overlay_until && t >= overlay_until) {
+			overlay_until = 0;
+			dirty = 1;
+		}
+		if (dirty && screen_on) {
+			render(&fb, &st, page, overlay_until ? step : -1);
+			dirty = 0;
+		}
+
+		wait = next_refresh - t;
+		if (overlay_until && overlay_until - t < wait)
+			wait = overlay_until - t;
+		if (poll(pfd, 2, wait < 0 ? 0 : (int)wait) <= 0)
+			continue;
+
+		while (ring >= 0 && read(ring, &ev, sizeof(ev)) == sizeof(ev)) {
+			if (ev.type != EV_REL || ev.code != REL_X)
+				continue;
+			if (!screen_on) {
+				screen_on = 1;
+				backlight_set(&bl, step * bl.max / BRIGHTNESS_STEPS);
+				ring_acc = 0;
+				dirty = 1;
+				continue;
+			}
+			/* Clockwise reads negative; make it brighter. */
+			ring_acc -= ev.value;
+			while (ring_acc >= RING_COUNTS_PER_STEP ||
+			       ring_acc <= -RING_COUNTS_PER_STEP) {
+				int dir = ring_acc > 0 ? 1 : -1;
+
+				ring_acc -= dir * RING_COUNTS_PER_STEP;
+				if (step + dir < 1 || step + dir > BRIGHTNESS_STEPS)
+					continue;
+				step += dir;
+				backlight_set(&bl, step * bl.max / BRIGHTNESS_STEPS);
+				tick(beeper);
+				overlay_until = now_ms() + OVERLAY_MS;
+				dirty = 1;
+			}
+		}
+
+		while (button >= 0 && read(button, &ev, sizeof(ev)) == sizeof(ev)) {
+			if (ev.type != EV_KEY || ev.code != KEY_POWER)
+				continue;
+			t = now_ms();
+			if (ev.value == 1) {
+				pressed_at = t;
+				if (!screen_on) {
+					/* Wake on press; ignore its release. */
+					screen_on = 1;
+					swallow_release = 1;
+					backlight_set(&bl, step * bl.max / BRIGHTNESS_STEPS);
+					dirty = 1;
+				}
+			} else if (ev.value == 0 && pressed_at >= 0) {
+				if (swallow_release) {
+					swallow_release = 0;
+				} else if (t - pressed_at >= LONG_PRESS_MS) {
+					screen_on = 0;
+					overlay_until = 0;
+					memset(fb.canvas, 0, fb.var.xres * fb.var.yres * 4);
+					fb_flush(&fb);
+					backlight_set(&bl, 0);
+				} else {
+					page = (page + 1) % PAGE_COUNT;
+					overlay_until = 0;
+					tick(beeper);
+					dirty = 1;
+				}
+				pressed_at = -1;
+			}
+		}
 	}
 
+	if (!screen_on)
+		backlight_set(&bl, step * bl.max / BRIGHTNESS_STEPS);
 	if (tty >= 0)
 		ioctl(tty, KDSETMODE, KD_TEXT);
 	return 0;
