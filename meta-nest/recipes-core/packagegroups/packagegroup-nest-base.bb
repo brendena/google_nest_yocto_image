@@ -11,6 +11,7 @@ RDEPENDS:${PN} = " \
     iw \
     nest-hw \
     nest-data \
+    nest-boot \
     nest-usb-net \
     nest-wifi \
     nest-status \

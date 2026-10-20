@@ -1,0 +1,60 @@
+#!/bin/sh
+# Choose what the Nest boots from NAND, and install new builds.
+#
+#   nest-boot               show which image boots by default
+#   nest-boot stock         boot stock (boot0 + root0) first, this image second
+#   nest-boot yocto         boot this image (boot1) first, stock second
+#   nest-boot flash FILE    write a uImage (uImage-initramfs-*.bin) to boot1
+#
+# Stock u-boot just runs bootcmd; nandboot0/nandboot1 are its own definitions.
+# boot1 normally holds a copy of the stock kernel, which stock never needs
+# (boot0 has the same kernel). Nothing here touches boot0, root0 or root1.
+
+STOCK='run nandboot0 || run nandboot1 || run mmcboot || reset'
+YOCTO='run nandboot1 || run nandboot0 || run mmcboot || reset'
+BOOT1=/dev/mtd8
+
+die() {
+    echo "nest-boot: $*" >&2
+    exit 1
+}
+
+status() {
+    cur=$(fw_printenv -n bootcmd) || die "cannot read the u-boot environment"
+    case "$cur" in
+    "$YOCTO") echo "yocto (boot1 first, stock as fallback)" ;;
+    "$STOCK") echo "stock (boot0 first)" ;;
+    *) echo "unrecognised bootcmd: $cur" ;;
+    esac
+}
+
+flash() {
+    file=$1
+    [ -f "$file" ] || die "no such file: $file"
+    magic=$(dd if="$file" bs=4 count=1 2>/dev/null | hexdump -v -e '4/1 "%02x"')
+    [ "$magic" = 27051956 ] || die "$file is not a uImage (magic $magic)"
+    size=$(wc -c < "$file")
+    [ "$size" -le $((8 * 1024 * 1024)) ] || die "$file is larger than boot1"
+    want=$(sha256sum "$file" | cut -d' ' -f1)
+
+    flash_erase $BOOT1 0 0 > /dev/null || die "erase failed"
+    nandwrite -q -p $BOOT1 "$file" || die "write failed"
+
+    pages=$(( (size + 2047) / 2048 * 2048 ))
+    nanddump -q --bb=skipbad -l $pages -f /tmp/nest-boot.rb $BOOT1 || die "read-back failed"
+    got=$(dd if=/tmp/nest-boot.rb bs=$size count=1 2>/dev/null | sha256sum | cut -d' ' -f1)
+    rm -f /tmp/nest-boot.rb
+    [ "$got" = "$want" ] || die "read-back mismatch: boot1 is not usable, run 'nest-boot stock'"
+    echo "boot1 written and verified ($size bytes)"
+}
+
+case "$1" in
+"" | status) status ;;
+stock) fw_setenv bootcmd "$STOCK" && status ;;
+yocto) fw_setenv bootcmd "$YOCTO" && status ;;
+flash) [ -n "$2" ] || die "usage: nest-boot flash FILE"; flash "$2" ;;
+*)
+    echo "Usage: nest-boot [status|stock|yocto|flash FILE]" >&2
+    exit 1
+    ;;
+esac

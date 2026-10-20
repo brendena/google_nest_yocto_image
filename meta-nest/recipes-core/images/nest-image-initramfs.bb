@@ -32,6 +32,10 @@ inherit core-image
 # The kernel also opens /dev/console for init's stdio before devtmpfs is
 # mounted; without the node, init and every rc script run with fds 0-2
 # closed, and scripts using set -e (dropbear's) die on their first echo.
+# (Booting from NAND, stock u-boot passes "console=" with no device, so there
+# is no console either way; busybox-inittab's bbappend runs rcS on /dev/null
+# for that case. A shell-script /init that redirected stdio itself made the
+# NAND boot panic, so /init stays busybox init.)
 nest_initramfs_init() {
     ln -sf /sbin/init ${IMAGE_ROOTFS}/init
     mknod -m 600 ${IMAGE_ROOTFS}/dev/console c 5 1
