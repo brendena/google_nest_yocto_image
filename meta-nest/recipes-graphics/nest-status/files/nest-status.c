@@ -51,6 +51,16 @@
 #define TICK_HZ			3000
 #define TICK_US			4000
 
+/*
+ * TWL4030 MADC. Despite the generic driver's label, ADCIN0 is the Nest's
+ * battery through a 1:3 divider: stock nlReadBatteryLevel() reads
+ * in0_battery_type and computes volts = value * 3 / 1000.
+ */
+#define MADC_DIR		"/sys/class/hwmon/hwmon0/device"
+#define BATTERY_ADC		MADC_DIR "/in0_battery_type"
+#define VBUS_ADC		MADC_DIR "/in8_vbus"
+#define VBUS_PRESENT_MV		4000
+
 #define STATE_DIR		"/data/nest-status"
 #define BRIGHTNESS_FILE		STATE_DIR "/brightness"
 
@@ -96,6 +106,8 @@ struct status {
 	double load1;
 	long mem_free_kb, mem_total_kb;
 	char kernel[80];
+	int battery_mv;		/* 0 when unknown */
+	int vbus_mv;		/* USB supply */
 };
 
 struct backlight {
@@ -313,6 +325,47 @@ static long meminfo_kb(const char *key)
 	return kb;
 }
 
+static int read_int(const char *path)
+{
+	int v = 0;
+	FILE *f = fopen(path, "r");
+
+	if (f) {
+		if (fscanf(f, "%d", &v) != 1)
+			v = 0;
+		fclose(f);
+	}
+	return v;
+}
+
+/*
+ * Rough charge left from battery voltage, using a typical Li-ion resting
+ * curve. Only an estimate: voltage sags under load and rises while charging.
+ */
+static int battery_percent(int mv)
+{
+	static const int curve[][2] = {
+		{ 3450, 0 }, { 3680, 10 }, { 3740, 20 }, { 3770, 30 }, { 3790, 40 },
+		{ 3820, 50 }, { 3870, 60 }, { 3920, 70 }, { 3980, 80 }, { 4060, 90 },
+		{ 4200, 100 },
+	};
+	int n = sizeof(curve) / sizeof(curve[0]), i;
+
+	if (mv <= curve[0][0])
+		return 0;
+	for (i = 1; i < n; i++)
+		if (mv <= curve[i][0])
+			return curve[i - 1][1] + (mv - curve[i - 1][0]) *
+			       (curve[i][1] - curve[i - 1][1]) /
+			       (curve[i][0] - curve[i - 1][0]);
+	return 100;
+}
+
+static uint32_t battery_colour(int mv)
+{
+	return mv >= 3800 ? GREEN : mv >= 3600 ? AMBER : RED;
+}
+
 static void gather(int sock, struct status *st)
 {
 	struct utsname un;
@@ -345,6 +398,9 @@ static void gather(int sock, struct status *st)
 	st->mem_total_kb = meminfo_kb("MemTotal");
 	st->mem_free_kb = meminfo_kb("MemFree") + meminfo_kb("Buffers") +
 			  meminfo_kb("Cached");
+
+	st->battery_mv = read_int(BATTERY_ADC) * 3;
+	st->vbus_mv = read_int(VBUS_ADC);
 
 	if (uname(&un) == 0)
 		snprintf(st->kernel, sizeof(st->kernel), "Linux %s", un.release);
@@ -516,6 +572,13 @@ static void draw_network(const struct fb *fb, const struct status *st)
 		snprintf(line, sizeof(line), "up %ldh %02ldm", st->uptime / 3600,
 			 st->uptime % 3600 / 60);
 	text(fb, 222, 1, GREY, line);
+
+	if (st->battery_mv) {
+		snprintf(line, sizeof(line), "%d.%02d V%s", st->battery_mv / 1000,
+			 st->battery_mv % 1000 / 10,
+			 st->vbus_mv >= VBUS_PRESENT_MV ? " USB" : "");
+		text(fb, 244, 1, battery_colour(st->battery_mv), line);
+	}
 }
 
 static void draw_system(const struct fb *fb, const struct status *st)
@@ -526,13 +589,21 @@ static void draw_system(const struct fb *fb, const struct status *st)
 	text(fb, 52, 2, WHITE, "system");
 
 	snprintf(line, sizeof(line), "load %.2f", st->load1);
-	text(fb, 106, 2, WHITE, line);
+	text(fb, 98, 2, WHITE, line);
+
+	if (st->battery_mv) {
+		snprintf(line, sizeof(line), "battery %d.%02d V ~%d%%%s",
+			 st->battery_mv / 1000, st->battery_mv % 1000 / 10,
+			 battery_percent(st->battery_mv),
+			 st->vbus_mv >= VBUS_PRESENT_MV ? " USB" : "");
+		text(fb, 140, 1, battery_colour(st->battery_mv), line);
+	}
 
 	snprintf(line, sizeof(line), "%ld / %ld MB free", st->mem_free_kb / 1024,
 		 st->mem_total_kb / 1024);
-	text(fb, 152, 1, GREY, line);
+	text(fb, 162, 1, GREY, line);
 
-	text(fb, 178, 1, GREY, st->kernel);
+	text(fb, 184, 1, GREY, st->kernel);
 
 	if (st->uptime >= 86400)
 		snprintf(line, sizeof(line), "up %ldd %ldh", st->uptime / 86400,
@@ -540,10 +611,10 @@ static void draw_system(const struct fb *fb, const struct status *st)
 	else
 		snprintf(line, sizeof(line), "up %ldh %02ldm", st->uptime / 3600,
 			 st->uptime % 3600 / 60);
-	text(fb, 204, 1, GREY, line);
+	text(fb, 206, 1, GREY, line);
 
 	clock_text(line, sizeof(line), "%a %d %b %Y");
-	text(fb, 230, 1, GREY, line);
+	text(fb, 228, 1, GREY, line);
 }
 
 static void draw_brightness(const struct fb *fb, int step)

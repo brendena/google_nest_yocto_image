@@ -185,6 +185,9 @@ Also never touch the safety-temperature settings (`SetSafetyTemp`,
 | Piezo | `/dev/input/event0`, `pwm-beeper` | `EV_SND`/`SND_TONE` |
 | Backlight | `/sys/class/backlight/3-0036` (LM3530) | max 120 |
 | Display | `/dev/fb0`, 320×320 XRGB8888 | Tianma TM025ZDZ01; needs `nlmodel=Display-2.8` |
+| Battery voltage | `/sys/class/hwmon/hwmon0/device/in0_battery_type` (TWL4030 MADC ADCIN0) | volts = value × 3 / 1000 (1:3 divider), as stock `nlReadBatteryLevel()` in `libnlapputils.so` does; ~3.90 V on USB. `in12_main_battery_voltage` is *not* the battery (reads ~160). No `power_supply` class. |
+| USB supply | `…/in8_vbus` | mV, ~5000 when plugged in |
+| Battery disconnect | `/sys/devices/platform/diamond-battery/disconnect` (gpio161, output) | Cuts the battery off. **Never write it.** |
 
 The kernel's `input_event` is 16 bytes (32-bit `timeval`). musl's
 `struct input_event` is 24 bytes, so don't use it to read these devices.
