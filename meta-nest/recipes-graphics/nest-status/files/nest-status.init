@@ -1,0 +1,21 @@
+#!/bin/sh
+# Network status on the display (see /usr/bin/nest-status).
+
+PIDFILE=/run/nest-status.pid
+
+case "$1" in
+start)
+    start-stop-daemon -S -b -m -p $PIDFILE -x /usr/bin/nest-status
+    ;;
+stop)
+    start-stop-daemon -K -p $PIDFILE
+    ;;
+restart)
+    $0 stop
+    $0 start
+    ;;
+*)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac

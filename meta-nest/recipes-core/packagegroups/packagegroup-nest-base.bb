@@ -12,4 +12,5 @@ RDEPENDS:${PN} = " \
     nest-hw \
     nest-usb-net \
     nest-wifi \
+    nest-status \
 "
