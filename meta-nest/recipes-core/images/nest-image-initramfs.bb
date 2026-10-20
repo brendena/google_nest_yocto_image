@@ -46,3 +46,34 @@ nest_root_authorized_keys() {
     install -m 0600 ${NEST_ROOT_AUTHORIZED_KEYS} ${IMAGE_ROOTFS}${ROOT_HOME}/.ssh/authorized_keys
 }
 ROOTFS_POSTPROCESS_COMMAND += "nest_root_authorized_keys"
+
+# Optional, from local.conf: NEST_WIFI_SSID (and NEST_WIFI_PSK, unless the
+# network is open) writes /etc/wpa_supplicant-wlan0.conf, which nest-wifi
+# uses to join that network at boot. The image stores the derived WPA-PSK
+# rather than the passphrase, but that key still joins the network, so treat
+# images built with it as private.
+NEST_WIFI_SSID ?= ""
+NEST_WIFI_PSK ?= ""
+
+python nest_wifi_credentials() {
+    import hashlib, os
+    ssid = d.getVar('NEST_WIFI_SSID')
+    if not ssid:
+        return
+    psk = d.getVar('NEST_WIFI_PSK')
+    raw = ssid.encode()
+    lines = ['ctrl_interface=/run/wpa_supplicant', '', 'network={',
+             '\tssid=' + raw.hex()]
+    if psk:
+        if not 8 <= len(psk) <= 63:
+            bb.fatal('NEST_WIFI_PSK must be 8-63 characters')
+        key = hashlib.pbkdf2_hmac('sha1', psk.encode(), raw, 4096, 32)
+        lines.append('\tpsk=' + key.hex())
+    else:
+        lines.append('\tkey_mgmt=NONE')
+    lines += ['}', '']
+    path = os.path.join(d.getVar('IMAGE_ROOTFS'), 'etc', 'wpa_supplicant-wlan0.conf')
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+        f.write('\n'.join(lines))
+}
+ROOTFS_POSTPROCESS_COMMAND += "nest_wifi_credentials"

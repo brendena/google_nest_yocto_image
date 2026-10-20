@@ -11,4 +11,5 @@ RDEPENDS:${PN} = " \
     iw \
     nest-hw \
     nest-usb-net \
+    nest-wifi \
 "

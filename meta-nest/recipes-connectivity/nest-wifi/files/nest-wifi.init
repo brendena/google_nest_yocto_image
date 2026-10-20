@@ -1,0 +1,65 @@
+#!/bin/sh
+# Load the stock compat-wireless wl12xx stack and bring up wlan0. This only
+# loads modules: it never runs the stock calibrator, which can rewrite the
+# per-unit NVS on system-config. If /etc/wpa_supplicant-wlan0.conf exists
+# (NEST_WIFI_SSID in local.conf), it also joins that network over DHCP.
+
+# Stock compat-wireless modules; kept out of /lib/modules so nothing
+# autoloads them before system-config is mounted.
+W=/lib/nest-wifi
+FW_CLASS=/lib/modules/2.6.37/kernel/drivers/base/firmware_class.ko
+NVS=/media/system-config/wl12xx-nvs.bin
+WPA_CONF=/etc/wpa_supplicant-wlan0.conf
+
+start() {
+    if [ ! -f "$NVS" ]; then
+        echo "nest-wifi: $NVS missing (system-config not mounted?)" >&2
+        exit 1
+    fi
+    grep -q "^firmware_class " /proc/modules || insmod $FW_CLASS || exit 1
+    for m in compat/compat net/wireless/cfg80211 net/mac80211/mac80211; do
+        grep -q "^${m##*/} " /proc/modules || insmod "$W/$m.ko" || exit 1
+    done
+    # Same options as stock /etc/modprobe.d/wl12xx.conf.
+    grep -q "^wl12xx " /proc/modules || \
+        insmod $W/drivers/net/wireless/wl12xx/wl12xx.ko \
+            ba_allowed=0 suspend_rx_ba_activity=1 set_dynamic_ps_timeout=40 || exit 1
+    grep -q "^wl12xx_sdio " /proc/modules || \
+        insmod $W/drivers/net/wireless/wl12xx/wl12xx_sdio.ko || exit 1
+
+    i=0
+    while [ ! -d /sys/class/net/wlan0 ] && [ $i -lt 20 ]; do
+        sleep 0.5
+        i=$((i + 1))
+    done
+    if ! ip link set wlan0 up; then
+        echo "nest-wifi: wlan0 did not come up; see dmesg" >&2
+        exit 1
+    fi
+
+    if [ -f "$WPA_CONF" ]; then
+        wpa_supplicant -B -D nl80211,wext -i wlan0 -c "$WPA_CONF" \
+            -P /run/wpa_supplicant-wlan0.pid
+        udhcpc -b -i wlan0 -p /run/udhcpc-wlan0.pid
+    fi
+}
+
+stop() {
+    for pid in /run/udhcpc-wlan0.pid /run/wpa_supplicant-wlan0.pid; do
+        [ -f $pid ] && kill "$(cat $pid)" 2>/dev/null
+    done
+    ip link set wlan0 down 2>/dev/null
+    for m in wl12xx_sdio wl12xx mac80211 cfg80211 compat; do
+        grep -q "^$m " /proc/modules && rmmod $m
+    done
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; start ;;
+*)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac
