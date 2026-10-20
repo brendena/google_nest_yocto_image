@@ -2,3 +2,17 @@ MACHINE ?= "nest-gen2"
 DISTRO ?= "nest-tiny"
 PACKAGE_CLASSES ?= "package_ipk"
 CONF_VERSION = "2"
+
+# Optional: join a Wi-Fi network at boot (nest-image-initramfs). The image
+# stores the derived WPA-PSK, not the passphrase, but that key still joins the
+# network, so keep images built with it private. WPA/WPA2 only (no WPA3), and
+# 2.4 GHz only. Leave NEST_WIFI_PSK unset for an open network.
+#NEST_WIFI_SSID = "MyNetwork"
+#NEST_WIFI_PSK = "my passphrase"
+
+# Optional: public key installed for root; ssh then requires it (serial
+# consoles stay passwordless).
+#NEST_ROOT_AUTHORIZED_KEYS = "/home/me/.ssh/id_ed25519.pub"
+
+# Wi-Fi also needs the stock Wi-Fi modules and firmware from a NAND backup:
+#   scripts/nest-extract-stock-wifi.sh backups/nand-<serial>-<date>
