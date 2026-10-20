@@ -10,6 +10,7 @@ RDEPENDS:${PN} = " \
     wpa-supplicant \
     iw \
     nest-hw \
+    nest-data \
     nest-usb-net \
     nest-wifi \
     nest-status \

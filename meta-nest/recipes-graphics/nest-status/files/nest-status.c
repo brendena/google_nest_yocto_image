@@ -7,7 +7,8 @@
  * address yet, red: not connected); the system page shows load, memory and
  * kernel. Turning the ring sets the backlight (with a tick from the piezo and
  * an arc showing the level), a short press of the display switches pages, a
- * long press turns the screen off, and any touch turns it back on.
+ * long press turns the screen off, and any touch turns it back on. The
+ * brightness is kept in /data (see nest-data) when that exists.
  *
  * The virtual console is switched to graphics mode so fbcon's cursor, login
  * prompt and blanking stay off the screen; it is switched back on exit.
@@ -32,6 +33,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <linux/fb.h>
 #include <linux/input.h>
@@ -47,6 +49,9 @@
 #define BRIGHTNESS_STEPS	24
 #define TICK_HZ			3000
 #define TICK_US			4000
+
+#define STATE_DIR		"/data/nest-status"
+#define BRIGHTNESS_FILE		STATE_DIR "/brightness"
 
 #define RING_NAME	"avago-adbs-a330"
 #define BUTTON_NAME	"twl4030_pwrbutton"
@@ -389,6 +394,33 @@ static void backlight_set(const struct backlight *bl, int level)
 	}
 }
 
+/* Saved brightness step, or -1 when there is none (no /data, first run). */
+static int step_load(void)
+{
+	int step = -1;
+	FILE *f = fopen(BRIGHTNESS_FILE, "r");
+
+	if (f) {
+		if (fscanf(f, "%d", &step) != 1 || step < 1 || step > BRIGHTNESS_STEPS)
+			step = -1;
+		fclose(f);
+	}
+	return step;
+}
+
+static void step_save(int step)
+{
+	FILE *f;
+
+	mkdir(STATE_DIR, 0755);
+	f = fopen(BRIGHTNESS_FILE ".tmp", "w");
+	if (!f)
+		return;	/* no /data: nothing to persist to */
+	fprintf(f, "%d\n", step);
+	if (fclose(f) == 0)
+		rename(BRIGHTNESS_FILE ".tmp", BRIGHTNESS_FILE);
+}
+
 /* Open the /dev/input/event* device whose name is name; -1 if none. */
 static int input_open(const char *name, int flags)
 {
@@ -528,7 +560,7 @@ int main(int argc, char **argv)
 	struct pollfd pfd[2];
 	enum page page = PAGE_NETWORK;
 	long long next_refresh = 0, overlay_until = 0, pressed_at = -1, t;
-	int sock, tty, ring, button, beeper, step, ring_acc = 0;
+	int sock, tty, ring, button, beeper, step, saved_step, ring_acc = 0;
 	int screen_on = 1, swallow_release = 0, dirty = 1, level;
 
 	if (fb_open(&fb, dev) < 0)
@@ -554,6 +586,11 @@ int main(int argc, char **argv)
 	       (level * BRIGHTNESS_STEPS + bl.max / 2) / bl.max : BRIGHTNESS_STEPS;
 	if (step < 1)
 		step = 1;
+	saved_step = step_load();
+	if (saved_step > 0 && saved_step != step) {
+		step = saved_step;
+		backlight_set(&bl, step * bl.max / BRIGHTNESS_STEPS);
+	}
 
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
@@ -576,6 +613,11 @@ int main(int argc, char **argv)
 		if (overlay_until && t >= overlay_until) {
 			overlay_until = 0;
 			dirty = 1;
+			/* Save once the ring has settled, not on every step. */
+			if (step != saved_step) {
+				step_save(step);
+				saved_step = step;
+			}
 		}
 		if (dirty && screen_on) {
 			render(&fb, &st, page, overlay_until ? step : -1);

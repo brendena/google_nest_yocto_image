@@ -1,0 +1,43 @@
+#!/bin/sh
+# Persistent storage for the RAM-booted image: a hidden directory on the stock
+# scratch partition (mtd14, JFFS2), linked at /data.
+#
+# At every boot stock firmware empties /media/scratch except for top-level
+# names starting with "." and its dropbox image, so .nest-yocto survives stock
+# boots as long as stock core dumps stay off (no /.init_enable_core on its
+# root, which would make it delete every file). This never formats or erases
+# anything: if the mount fails, the image runs without persistence.
+
+MNT=/media/scratch
+DIR=$MNT/.nest-yocto
+
+case "$1" in
+start)
+    if ! grep -q " $MNT " /proc/mounts; then
+        mkdir -p $MNT
+        if ! mount -t jffs2 -o noatime,nodev /dev/mtdblock14 $MNT; then
+            echo "nest-data: could not mount scratch; no persistent storage" >&2
+            exit 0
+        fi
+    fi
+    mkdir -p $DIR
+    ln -sfn $DIR /data
+
+    # Keep dropbear's host key across boots (dropbear starts later, in rc5).
+    mkdir -p /data/dropbear
+    if [ ! -L /etc/dropbear ]; then
+        # First run: keep a key generated before /data existed.
+        [ -n "$(ls /data/dropbear)" ] || cp -p /etc/dropbear/* /data/dropbear/ 2>/dev/null
+        rm -rf /etc/dropbear
+        ln -s /data/dropbear /etc/dropbear
+    fi
+    ;;
+stop)
+    sync
+    umount $MNT 2>/dev/null
+    ;;
+*)
+    echo "Usage: $0 {start|stop}"
+    exit 1
+    ;;
+esac
