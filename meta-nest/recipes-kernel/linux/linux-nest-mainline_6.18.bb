@@ -13,6 +13,8 @@ SRC_URI = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${PV}.tar.xz \
     file://0001-mtd-rawnand-omap2-read-and-write-TI-2.6.37-legacy-BCH4.patch \
     file://0002-wlcore-sdio-read-clock-xtal-from-the-device-tree.patch \
     file://0003-ARM-omap2-pdata-quirks-MMC2-internal-clock-on-Nest-J49.patch \
+    file://0004-drm-panel-add-Tianma-TM025ZDZ01.patch \
+    file://0005-leds-lm3530-probe-from-the-device-tree.patch \
     file://omap3-nest-j49.dts \
     file://omap3-nest-j49-pinmux.dtsi \
     file://nest-mainline.cfg \

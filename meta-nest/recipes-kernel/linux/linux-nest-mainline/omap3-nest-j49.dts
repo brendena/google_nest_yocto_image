@@ -4,8 +4,8 @@
  * TI DM3730 (OMAP3630), 64 MiB RAM, TPS65921 PMIC, 256 MiB NAND.
  *
  * Bring-up in progress (docs/mainline-port.md). Described so far: USB
- * (phase 1), NAND (phase 2) and Wi-Fi (phase 3). Display and inputs are added
- * from Nest's 2.6.37 board-diamond.c as each phase brings them up.
+ * (phase 1), NAND (phase 2), Wi-Fi (phase 3) and display (phase 4). Inputs
+ * are added from Nest's 2.6.37 board-diamond.c as their phase brings them up.
  */
 /dts-v1/;
 
@@ -65,6 +65,24 @@
 		gpio = <&gpio4 7 GPIO_ACTIVE_HIGH>;	/* gpio103 */
 		startup-delay-us = <70000>;
 		enable-active-high;
+	};
+
+	/*
+	 * LM3530 HWEN on gpio177. Stock raised it and waited 3 ms before the
+	 * first register write; the driver turns it off at brightness 0.
+	 */
+	lcd_bl_en: regulator-lcd-bl-en {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-bl-hwen";
+		gpio = <&gpio6 17 GPIO_ACTIVE_HIGH>;	/* gpio177 */
+		startup-delay-us = <3000>;
+		enable-active-high;
+	};
+
+	backlight: backlight {
+		compatible = "led-backlight";
+		leds = <&lcd_bl_led>;
+		default-brightness-level = <108>;	/* stock's 0x6c */
 	};
 };
 
@@ -146,6 +164,69 @@
 
 &vsim {
 	status = "disabled";
+};
+
+/*
+ * Stock registers the PMIC as "twl4030", so VAUX2 uses the TWL4030 table
+ * like twl4030.dtsi does; 2.8 V is VSEL 9 in either table. It is the
+ * panel's VCI ("lcd2v8" in stock).
+ */
+&vaux2 {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+/* Backlight driver: LM3530 at 0x36, 400 kHz as stock */
+&i2c3 {
+	clock-frequency = <400000>;
+
+	lcd_bl_led: led-controller@36 {
+		compatible = "ti,lm3530";
+		reg = <0x36>;
+		vin-supply = <&lcd_bl_en>;
+		label = "lcd-backlight";
+		/* Stock: 29 mA full scale, exponential, 2 s ramps, max 0x78 */
+		led-max-microamp = <29500>;
+		ti,ramp-rise-ms = <2000>;
+		ti,ramp-fall-ms = <2000>;
+		max-brightness = <120>;
+	};
+};
+
+/*
+ * Tianma TM025ZDZ01 on McSPI1 CS0 (mode 3, 9-bit words, 10 MHz as stock),
+ * reset on gpio109 (low = reset), fed by DPI.
+ */
+&mcspi1 {
+	lcd: panel@0 {
+		compatible = "tianma,tm025zdz01";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		spi-cpol;
+		spi-cpha;
+		reset-gpios = <&gpio4 13 GPIO_ACTIVE_LOW>;	/* gpio109 */
+		vci-supply = <&vaux2>;
+		backlight = <&backlight>;
+
+		port {
+			lcd_in: endpoint {
+				remote-endpoint = <&dpi_out>;
+			};
+		};
+	};
+};
+
+/* DPI, 24 data lines; its pads run from VPLL2 (stock: "vdds_dsi", 1.8 V) */
+&dss {
+	status = "okay";
+	vdds_dsi-supply = <&vpll2>;
+
+	port {
+		dpi_out: endpoint {
+			remote-endpoint = <&lcd_in>;
+			data-lines = <24>;
+		};
+	};
 };
 
 /* USB OTG port as a peripheral only (the Nest is never a host). */

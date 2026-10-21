@@ -1,0 +1,118 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] leds: lm3530: probe from the device tree
+
+The driver only takes board platform data, which a DT-only machine has
+no way to attach to an I2C client. Add a "ti,lm3530" match and build
+the platform data from the node for manual (I2C) brightness control:
+full-scale current from led-max-microamp, ti,linear-mapping, and
+ti,ramp-rise-ms / ti,ramp-fall-ms. Register the LED with its fwnode so
+led-backlight can use it as a panel backlight.
+
+Used by the Nest Learning Thermostat (2nd generation), whose LCD
+backlight is an LM3530 on I2C3.
+
+--- a/drivers/leds/leds-lm3530.c
++++ b/drivers/leds/leds-lm3530.c
+@@ -18,6 +18,8 @@
+ #include <linux/types.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/property.h>
+ 
+ #define LM3530_LED_DEV "lcd-backlight"
+ #define LM3530_NAME "lm3530-led"
+@@ -405,12 +407,56 @@
+ };
+ ATTRIBUTE_GROUPS(lm3530);
+ 
++/*
++ * Device tree: manual (I2C) brightness control only. Full-scale current
++ * from led-max-microamp (the largest step not above it, 5 mA without it),
++ * exponential mapping unless ti,linear-mapping, and ramp times rounded down
++ * to the chip's steps (none without them).
++ */
++static struct lm3530_platform_data *lm3530_parse_dt(struct device *dev)
++{
++	static const u32 fs_curr_ua[] = {
++		5000, 8500, 12000, 15500, 19000, 22500, 26000, 29500
++	};
++	static const u32 ramp_ms[] = { 1, 130, 260, 520, 1000, 2000, 4000, 8000 };
++	struct lm3530_platform_data *pdata;
++	u32 val;
++	int i;
++
++	pdata = devm_kzalloc(dev, sizeof(*pdata), GFP_KERNEL);
++	if (!pdata)
++		return NULL;
++
++	pdata->mode = LM3530_BL_MODE_MANUAL;
++	pdata->brt_ramp_law = device_property_read_bool(dev, "ti,linear-mapping");
++
++	if (!device_property_read_u32(dev, "led-max-microamp", &val))
++		for (i = 0; i < ARRAY_SIZE(fs_curr_ua) && fs_curr_ua[i] <= val; i++)
++			pdata->max_current = i;
++
++	if (!device_property_read_u32(dev, "ti,ramp-rise-ms", &val))
++		for (i = 0; i < ARRAY_SIZE(ramp_ms) && ramp_ms[i] <= val; i++)
++			pdata->brt_ramp_rise = i;
++
++	if (!device_property_read_u32(dev, "ti,ramp-fall-ms", &val))
++		for (i = 0; i < ARRAY_SIZE(ramp_ms) && ramp_ms[i] <= val; i++)
++			pdata->brt_ramp_fall = i;
++
++	return pdata;
++}
++
+ static int lm3530_probe(struct i2c_client *client)
+ {
+ 	struct lm3530_platform_data *pdata = dev_get_platdata(&client->dev);
++	struct led_init_data init_data = {
++		.fwnode = dev_fwnode(&client->dev),
++	};
+ 	struct lm3530_data *drvdata;
+ 	int err = 0;
+ 
++	if (pdata == NULL && client->dev.of_node)
++		pdata = lm3530_parse_dt(&client->dev);
++
+ 	if (pdata == NULL) {
+ 		dev_err(&client->dev, "platform data required\n");
+ 		return -ENODEV;
+@@ -460,7 +506,15 @@
+ 			return err;
+ 		}
+ 	}
+-	err = led_classdev_register(&client->dev, &drvdata->led_dev);
++	/*
++	 * Registered with its DT node (named by its label, or the node name)
++	 * so led-backlight can find it.
++	 */
++	if (client->dev.of_node)
++		err = led_classdev_register_ext(&client->dev, &drvdata->led_dev,
++						&init_data);
++	else
++		err = led_classdev_register(&client->dev, &drvdata->led_dev);
+ 	if (err < 0) {
+ 		dev_err(&client->dev, "Register led class failed: %d\n", err);
+ 		return err;
+@@ -483,12 +537,19 @@
+ };
+ MODULE_DEVICE_TABLE(i2c, lm3530_id);
+ 
++static const struct of_device_id lm3530_of_match[] = {
++	{ .compatible = "ti,lm3530" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, lm3530_of_match);
++
+ static struct i2c_driver lm3530_i2c_driver = {
+ 	.probe = lm3530_probe,
+ 	.remove = lm3530_remove,
+ 	.id_table = lm3530_id,
+ 	.driver = {
+ 		.name = LM3530_NAME,
++		.of_match_table = lm3530_of_match,
+ 	},
+ };
+ 

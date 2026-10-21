@@ -1,0 +1,333 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] drm/panel: add Tianma TM025ZDZ01
+
+The 2.5" 320x320 panel of the Nest Learning Thermostat (2nd generation):
+a Samsung S6D05A1 controller set up over 9-bit 3-wire SPI and fed
+RGB888 over DPI. The init sequence and timings are the ones Nest's
+2.6.37 omapdss driver uses, with the register values it computes for
+this mode written out.
+
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -1070,6 +1070,17 @@
+ 	  24 bit RGB per pixel. It provides a MIPI DSI interface to
+ 	  the host, a built-in LED backlight and touch controller.
+ 
++config DRM_PANEL_TIANMA_TM025ZDZ01
++	tristate "Tianma TM025ZDZ01 320x320 DPI panel"
++	depends on OF && SPI && GPIOLIB
++	depends on BACKLIGHT_CLASS_DEVICE
++	select DRM_MIPI_DBI
++	help
++	  Say Y here if you want to enable support for the Tianma
++	  TM025ZDZ01 2.5" 320x320 panel (Samsung S6D05A1 controller,
++	  configured over SPI, RGB888 over DPI) found in the Nest Learning
++	  Thermostat, 2nd generation.
++
+ config DRM_PANEL_TPO_TD028TTEC1
+ 	tristate "Toppoly (TPO) TD028TTEC1 panel driver"
+ 	depends on OF && SPI
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -105,6 +105,7 @@
+ obj-$(CONFIG_DRM_PANEL_SONY_TULIP_TRULY_NT35521) += panel-sony-tulip-truly-nt35521.o
+ obj-$(CONFIG_DRM_PANEL_STARTEK_KD070FHFID015) += panel-startek-kd070fhfid015.o
+ obj-$(CONFIG_DRM_PANEL_TDO_TL070WSH30) += panel-tdo-tl070wsh30.o
++obj-$(CONFIG_DRM_PANEL_TIANMA_TM025ZDZ01) += panel-tianma-tm025zdz01.o
+ obj-$(CONFIG_DRM_PANEL_TPO_TD028TTEC1) += panel-tpo-td028ttec1.o
+ obj-$(CONFIG_DRM_PANEL_TPO_TD043MTEA1) += panel-tpo-td043mtea1.o
+ obj-$(CONFIG_DRM_PANEL_TPO_TPG110) += panel-tpo-tpg110.o
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-tianma-tm025zdz01.c
+@@ -0,0 +1,291 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Tianma TM025ZDZ01: 2.5" 320x320 TFT LCD with a Samsung S6D05A1
++ * controller, configured over 9-bit 3-wire SPI (MIPI DBI type C option 1)
++ * and fed RGB888 over DPI. Used in the Nest Learning Thermostat, 2nd
++ * generation.
++ *
++ * The init sequence is the one Nest's 2.6.37 driver
++ * (drivers/video/omap2/displays/panel-tianma-tm025zdz01.c) sends, with its
++ * register values worked out for the 320x320 mode below. That driver
++ * starts the pixel clock before it powers and configures the controller,
++ * so this one does everything from enable, with video already running.
++ */
++
++#include <drm/drm_mipi_dbi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/media-bus-format.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++#include <linux/spi/spi.h>
++
++#include <video/mipi_display.h>
++
++#define S6D05A1_PASSWD1		0xF0	/* Level 2 command unlock, part 1 */
++#define S6D05A1_PASSWD2		0xF1	/* Level 2 command unlock, part 2 */
++#define S6D05A1_DISCTL		0xF2	/* Display control */
++#define S6D05A1_PWRCTL		0xF4	/* Power control */
++#define S6D05A1_VCMCTL		0xF5	/* VCOM control */
++#define S6D05A1_SRCCTL		0xF6	/* Source control */
++#define S6D05A1_IFCTL		0xF7	/* Interface control */
++#define S6D05A1_PANELCTL	0xF8	/* Panel control */
++#define S6D05A1_GAMMASEL	0xF9	/* Gamma selection */
++#define S6D05A1_PGAMMACTL	0xFA	/* Positive gamma control */
++#define S6D05A1_NGAMMACTL	0xFB	/* Negative gamma control */
++#define S6D05A1_READID1		0xDA
++#define S6D05A1_READID2		0xDB
++#define S6D05A1_READID3		0xDC
++
++static const u8 tm025zdz01_dbi_read_commands[] = {
++	S6D05A1_READID1,
++	S6D05A1_READID2,
++	S6D05A1_READID3,
++	0, /* sentinel */
++};
++
++struct tm025zdz01 {
++	struct device *dev;
++	struct mipi_dbi dbi;
++	struct drm_panel panel;
++	struct gpio_desc *reset;
++	struct regulator *vci;
++};
++
++/*
++ * Stock's timings: 7.18 MHz, 60 Hz. The controller needs more than 30
++ * DOTCLKs of horizontal blanking; stock splits 32 between the porches.
++ * DISCTL below encodes vbp + vsw (10) and vfp (8) from this mode.
++ */
++static const struct drm_display_mode tm025zdz01_mode = {
++	.clock = 7180,
++	.hdisplay = 320,
++	.hsync_start = 320 + 16,
++	.hsync_end = 320 + 16 + 2,
++	.htotal = 320 + 16 + 2 + 16,
++	.vdisplay = 320,
++	.vsync_start = 320 + 8,
++	.vsync_end = 320 + 8 + 2,
++	.vtotal = 320 + 8 + 2 + 8,
++	.width_mm = 45,
++	.height_mm = 45,
++	.flags = DRM_MODE_FLAG_NVSYNC | DRM_MODE_FLAG_NHSYNC,
++};
++
++static inline struct tm025zdz01 *to_tm025zdz01(struct drm_panel *panel)
++{
++	return container_of(panel, struct tm025zdz01, panel);
++}
++
++static void tm025zdz01_read_id(struct tm025zdz01 *ctx)
++{
++	struct mipi_dbi *dbi = &ctx->dbi;
++	u8 id1, id2, id3;
++
++	if (mipi_dbi_command_read(dbi, S6D05A1_READID1, &id1) ||
++	    mipi_dbi_command_read(dbi, S6D05A1_READID2, &id2) ||
++	    mipi_dbi_command_read(dbi, S6D05A1_READID3, &id3)) {
++		dev_warn(ctx->dev, "unable to read display ID\n");
++		return;
++	}
++
++	dev_info(ctx->dev, "display ID: %02x %02x %02x\n", id1, id2, id3);
++}
++
++static int tm025zdz01_enable(struct drm_panel *panel)
++{
++	struct tm025zdz01 *ctx = to_tm025zdz01(panel);
++	struct mipi_dbi *dbi = &ctx->dbi;
++	int ret;
++
++	ret = regulator_enable(ctx->vci);
++	if (ret) {
++		dev_err(ctx->dev, "failed to enable vci: %d\n", ret);
++		return ret;
++	}
++	usleep_range(2000, 3000);
++
++	/* Reset: released >= 1 ms, held >= 5 ms, then 120 ms before commands */
++	gpiod_set_value_cansleep(ctx->reset, 0);
++	usleep_range(2000, 3000);
++	gpiod_set_value_cansleep(ctx->reset, 1);
++	msleep(10);
++	gpiod_set_value_cansleep(ctx->reset, 0);
++	msleep(120);
++
++	/* Mirrored in x and y: the panel is mounted upside down */
++	mipi_dbi_command(dbi, MIPI_DCS_SET_ADDRESS_MODE, 0xd0);
++
++	mipi_dbi_command(dbi, S6D05A1_PASSWD1, 0x5a, 0x5a);
++	mipi_dbi_command(dbi, S6D05A1_PASSWD2, 0x5a, 0x5a);
++
++	mipi_dbi_command(dbi, S6D05A1_DISCTL, 0x27, 0x30, 0x03, 0x0a, 0x08,
++			 0x08, 0x08, 0x00, 0x08, 0x08, 0x00, 0x01, 0x00, 0x00,
++			 0x54, 0x0a, 0x08, 0x0a, 0x08);
++	mipi_dbi_command(dbi, S6D05A1_PWRCTL, 0x08, 0x00, 0x00, 0x00, 0x00,
++			 0x00, 0x00, 0x00, 0x00, 0x66, 0x02, 0x00, 0x52, 0x02);
++	mipi_dbi_command(dbi, S6D05A1_VCMCTL, 0x00, 0x5c, 0x5d, 0x00, 0x00,
++			 0x04, 0x00, 0x00, 0x04, 0x00, 0x2a, 0x21);
++	mipi_dbi_command(dbi, S6D05A1_SRCCTL, 0x01, 0x00, 0x08, 0x03, 0x01,
++			 0x01, 0x01, 0x00, 0x00);
++	/*
++	 * RGB interface; VSYNC, HSYNC and DE active low, DOTCLK polarity set
++	 * to match the inverted pixel clock (the bus flags below)
++	 */
++	mipi_dbi_command(dbi, S6D05A1_IFCTL, 0x48, 0x81, 0x20, 0x12, 0x01);
++	mipi_dbi_command(dbi, S6D05A1_PANELCTL, 0x11, 0x00);
++	mipi_dbi_command(dbi, S6D05A1_GAMMASEL, 0x17);
++	mipi_dbi_command(dbi, S6D05A1_PGAMMACTL, 0x00, 0x02, 0x00, 0x21, 0x2a,
++			 0x2d, 0x2e, 0x22, 0x28, 0x2f, 0x3c, 0x3f, 0x34, 0x00,
++			 0x00, 0x00);
++	mipi_dbi_command(dbi, S6D05A1_NGAMMACTL, 0x00, 0x02, 0x34, 0x3f, 0x3c,
++			 0x2f, 0x28, 0x22, 0x2e, 0x2d, 0x2a, 0x21, 0x00, 0x00,
++			 0x00, 0x00);
++
++	mipi_dbi_command(dbi, MIPI_DCS_SET_PIXEL_FORMAT, 0x77);	/* 24 bpp */
++	mipi_dbi_command(dbi, MIPI_DCS_SET_COLUMN_ADDRESS, 0x00, 0x00, 0x01, 0x3f);
++	mipi_dbi_command(dbi, MIPI_DCS_SET_PAGE_ADDRESS, 0x00, 0x00, 0x01, 0x3f);
++
++	mipi_dbi_command(dbi, MIPI_DCS_EXIT_SLEEP_MODE);
++	msleep(120);
++	mipi_dbi_command(dbi, MIPI_DCS_EXIT_IDLE_MODE);
++	mipi_dbi_command(dbi, MIPI_DCS_SET_DISPLAY_ON);
++	msleep(10);
++
++	tm025zdz01_read_id(ctx);
++
++	return 0;
++}
++
++static int tm025zdz01_disable(struct drm_panel *panel)
++{
++	struct tm025zdz01 *ctx = to_tm025zdz01(panel);
++	struct mipi_dbi *dbi = &ctx->dbi;
++
++	mipi_dbi_command(dbi, MIPI_DCS_SET_DISPLAY_OFF);
++	mipi_dbi_command(dbi, MIPI_DCS_ENTER_SLEEP_MODE);
++	/* Four frames before the supply goes */
++	msleep(67);
++
++	gpiod_set_value_cansleep(ctx->reset, 1);
++	return regulator_disable(ctx->vci);
++}
++
++static int tm025zdz01_get_modes(struct drm_panel *panel,
++				struct drm_connector *connector)
++{
++	struct tm025zdz01 *ctx = to_tm025zdz01(panel);
++	struct drm_display_mode *mode;
++	static const u32 bus_format = MEDIA_BUS_FMT_RGB888_1X24;
++
++	mode = drm_mode_duplicate(connector->dev, &tm025zdz01_mode);
++	if (!mode) {
++		dev_err(ctx->dev, "failed to add mode\n");
++		return -ENOMEM;
++	}
++
++	connector->display_info.bpc = 8;
++	connector->display_info.width_mm = mode->width_mm;
++	connector->display_info.height_mm = mode->height_mm;
++	/*
++	 * As stock: data driven on the falling edge so it is stable when the
++	 * panel samples on the rising one, and DE inverted (with DE active
++	 * high the panel drops the last column).
++	 */
++	connector->display_info.bus_flags = DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE |
++					    DRM_BUS_FLAG_DE_LOW;
++	drm_display_info_set_bus_formats(&connector->display_info,
++					 &bus_format, 1);
++
++	drm_mode_set_name(mode);
++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++
++	drm_mode_probed_add(connector, mode);
++
++	return 1;
++}
++
++static const struct drm_panel_funcs tm025zdz01_drm_funcs = {
++	.disable = tm025zdz01_disable,
++	.enable = tm025zdz01_enable,
++	.get_modes = tm025zdz01_get_modes,
++};
++
++static int tm025zdz01_probe(struct spi_device *spi)
++{
++	struct device *dev = &spi->dev;
++	struct tm025zdz01 *ctx;
++	int ret;
++
++	ctx = devm_drm_panel_alloc(dev, struct tm025zdz01, panel,
++				   &tm025zdz01_drm_funcs,
++				   DRM_MODE_CONNECTOR_DPI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++
++	ctx->dev = dev;
++
++	ctx->vci = devm_regulator_get(dev, "vci");
++	if (IS_ERR(ctx->vci))
++		return dev_err_probe(dev, PTR_ERR(ctx->vci),
++				     "failed to get vci regulator\n");
++
++	/* Held in reset until enable */
++	ctx->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ctx->reset))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset),
++				     "no RESET GPIO\n");
++
++	ret = mipi_dbi_spi_init(spi, &ctx->dbi, NULL);
++	if (ret)
++		return dev_err_probe(dev, ret, "MIPI DBI init failed\n");
++
++	ctx->dbi.read_commands = tm025zdz01_dbi_read_commands;
++
++	ret = drm_panel_of_backlight(&ctx->panel);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to add backlight\n");
++
++	spi_set_drvdata(spi, ctx);
++
++	drm_panel_add(&ctx->panel);
++
++	return 0;
++}
++
++static void tm025zdz01_remove(struct spi_device *spi)
++{
++	struct tm025zdz01 *ctx = spi_get_drvdata(spi);
++
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id tm025zdz01_match[] = {
++	{ .compatible = "tianma,tm025zdz01", },
++	{ /* sentinel */ },
++};
++MODULE_DEVICE_TABLE(of, tm025zdz01_match);
++
++static const struct spi_device_id tm025zdz01_ids[] = {
++	{ "tm025zdz01" },
++	{ /* sentinel */ },
++};
++MODULE_DEVICE_TABLE(spi, tm025zdz01_ids);
++
++static struct spi_driver tm025zdz01_driver = {
++	.probe		= tm025zdz01_probe,
++	.remove		= tm025zdz01_remove,
++	.id_table	= tm025zdz01_ids,
++	.driver		= {
++		.name	= "tm025zdz01-panel",
++		.of_match_table = tm025zdz01_match,
++	},
++};
++module_spi_driver(tm025zdz01_driver);
++
++MODULE_DESCRIPTION("Tianma TM025ZDZ01 (Samsung S6D05A1) panel driver");
++MODULE_LICENSE("GPL");
