@@ -1,0 +1,39 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] phy: ti: twl4030-usb: power cycle a PHY left powered up
+
+A warm reset of the SoC does not reset the TWL4030/TPS659xx, so the
+PHY can be found powered up at probe, in whatever state the previous
+owner left it. On a Nest Learning Thermostat (TPS65921, MUSB in
+peripheral mode) rebooted after a USB peripheral (boot ROM) boot, the
+ULPI side of such a PHY is stuck: STS_HW_CONDITIONS and USB_INT_STS
+show VBUS, but MUSB reads it below SessEnd, reports
+"VBUS_ERROR in b_idle (80, <SessEnd)" when the gadget connects and
+stays in forced standby. Powering the PHY down (PHY_PWR_CTRL.PHYPWD)
+and up again recovers it.
+
+Power it down at probe when it is found powered up, so that the
+runtime resume that follows brings it up from scratch.
+
+--- a/drivers/phy/ti/phy-twl4030-usb.c
++++ b/drivers/phy/ti/phy-twl4030-usb.c
+@@ -746,6 +746,20 @@
+ 		dev_err(&pdev->dev, "ldo init failed\n");
+ 		return err;
+ 	}
++
++	/*
++	 * A warm reset of the SoC leaves the PHY as it was: the PMIC is not
++	 * reset. Found powered up, its ULPI side can be stuck, so that the
++	 * controller reads VBUS below SessEnd and stops with VBUS_ERROR
++	 * although STS_HW_CONDITIONS shows VBUS (seen on a Nest Learning
++	 * Thermostat rebooted after a USB peripheral boot). Power it down
++	 * here, so that the runtime resume below starts it from scratch.
++	 */
++	if (!(twl4030_usb_read(twl, PHY_PWR_CTRL) & PHY_PWR_PHYPWD)) {
++		dev_info(&pdev->dev, "PHY left powered up, power cycling it\n");
++		__twl4030_phy_power(twl, 0);
++		msleep(10);
++	}
+ 	usb_add_phy_dev(&twl->phy);
+ 
+ 	platform_set_drvdata(pdev, twl);

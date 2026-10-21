@@ -218,9 +218,18 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
      read-back copy in RAM, plus an 8 MB watermark boost): it now verifies by
      streaming, and the DT command line sets
      `sysctl.vm.watermark_boost_factor=0`.
-   - `reboot` still hangs, but panic and sysrq restarts work, so the hang is
-     in device_shutdown(). Until it is found, reboot remotely with
-     `sync; echo s u b > /proc/sysrq-trigger` (one letter per write).
+   - The "reboot hang" (2026-10-21) was not a hang. After a mainline RAM
+     (USB) boot, a warm reboot did restart and boot mainline from NAND
+     (Wi-Fi, display, ssh over Wi-Fi all fine), but USB never came up:
+     `musb VBUS_ERROR in b_idle (80, <SessEnd)` when the gadget connected,
+     MUSB then in forced standby. A warm reset does not reset the TPS65921,
+     and its PHY was left powered with the ULPI side stuck: the TWL showed
+     VBUS (STS_HW_CONDITIONS, USB_INT_STS) while MUSB read DEVCTL 0x80.
+     Found by diffing TWL/OTG/MUSB registers good vs. bad (scratch tools
+     twldump, memrd); toggling PHY_PWR_CTRL.PHYPWD recovered it live.
+     Patch 0007 power cycles the PHY at probe when it is found powered up;
+     RAM boot + reboot now comes back with USB. NAND-boot reboots were never
+     affected (50/50 before the fix).
 7. **NAND boot.** `nest-boot flash` the mainline image into `boot1` once all
    of the above work from RAM.
    *Done* (2026-10-21): mainline is in `boot1` and boots by default
@@ -240,8 +249,8 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
      to change the boot order (`nest-boot stock`) or reflash, since mainline
      cannot write the u-boot environment yet.
 
-   Open: a soft `reboot` from mainline hangs (no USB, not even the boot
-   ROM) until the display is held; 2.6.37's `reboot` works.
+   (A soft `reboot` after a RAM boot used to lose USB until the display
+   was held; fixed by patch 0007, see phase 6.)
 8. **Yocto upgrade** (scarthgap → wrynose) becomes straightforward.
 
 ## Sources
