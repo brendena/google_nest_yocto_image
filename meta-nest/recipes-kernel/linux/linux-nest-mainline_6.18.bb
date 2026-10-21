@@ -10,6 +10,7 @@ LINUX_VERSION = "6.18.57"
 PV = "${LINUX_VERSION}"
 
 SRC_URI = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${PV}.tar.xz \
+    file://0001-mtd-rawnand-omap2-read-and-write-TI-2.6.37-legacy-BCH4.patch \
     file://omap3-nest-j49.dts \
     file://omap3-nest-j49-pinmux.dtsi \
     file://nest-mainline.cfg \

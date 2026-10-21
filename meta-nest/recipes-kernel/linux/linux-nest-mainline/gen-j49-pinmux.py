@@ -55,6 +55,12 @@ for line in open(src + "board-j49-evt-mux.c"):
     for f in flags.split("|"):
         value |= flag_value(f.strip())
     comment = line.split("//", 1)[1].strip() if "//" in line else ""
+    # The table gives the NAND data lines no input enable. Applied as-is,
+    # every NAND read returns 0 (READ ID gave all zeros on hardware until
+    # these were set); how stock's kernel gets away with it is unclear.
+    if re.fullmatch(r"GPMC_D\d+", pad):
+        value |= flag_value("OMAP_INPUT_EN")
+        comment = (comment + ", " if comment else "") + "input enabled (not in stock table)"
     if pad not in entries:
         order.append(pad)
     entries[pad] = (value, comment)

@@ -15,7 +15,12 @@ case "$1" in
 start)
     if ! grep -q " $MNT " /proc/mounts; then
         mkdir -p $MNT
-        if ! mount -t jffs2 -o noatime,nodev /dev/mtdblock14 $MNT; then
+        # Mount read-only when the kernel has the partition read-only
+        # (MTD_WRITEABLE = 0x400 clear; the mainline kernel's NAND test).
+        opts=noatime,nodev
+        flags=$(cat /sys/class/mtd/mtd14/flags 2>/dev/null || echo 0x400)
+        [ $((flags & 0x400)) -ne 0 ] || opts=$opts,ro
+        if ! mount -t jffs2 -o $opts /dev/mtdblock14 $MNT; then
             echo "nest-data: could not mount scratch; no persistent storage" >&2
             exit 0
         fi

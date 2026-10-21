@@ -21,7 +21,7 @@ Most workarounds in this layer exist because the kernel is from 2011:
 |---|---|---|
 | Wi-Fi firmware | **OK, replaced** | Mainline wl12xx asks for `ti-connectivity/wl127x-fw-5-sr.bin` / `-mr` / `-plt` and needs ≥ 6.3.10.x.133 (single role). linux-firmware ships `wl127x-fw-5-sr.bin` = **6.3.10.0.142**. Stock's `fw-4` files (Nest build, not byte-identical to linux-firmware's fw-4 = 6.3.5.0.98) are no longer needed, and neither are the stock modules. |
 | Wi-Fi calibration (NVS) | **OK, needs a rename** | Unit-specific `/media/system-config/wl12xx-nvs.bin`, 912 bytes. Mainline's `struct wl1271_nvs_file` is unchanged: `WL12XX_NVS_FEM_MODULE_COUNT` = 2, so 912 bytes (same field layout as 2.6.37). Mainline requests **`ti-connectivity/wl127x-nvs.bin`**. **Trap:** linux-firmware ships a generic `wl127x-nvs.bin` under that exact name. Don't install it; link the name to the unit's file. |
-| NAND ECC | **Unverified, test before any write** | Nest uses `OMAP_ECC_BCH4_CODE_HW` (4-bit BCH, GPMC hardware) with the TI 2.6.37 driver's OOB layout. Mainline supports BCH4 on OMAP3 (hardware syndrome, software correction), but byte placement and erased-page handling may differ. Gate: mainline must read system-config, scratch and root0 **read-only** with no ECC errors before it writes anything. |
+| NAND ECC | **OK for reads, with a patch** | Nest uses TI 2.6.37's `OMAP_ECC_BCH4_CODE_HW`: four 7-byte codes together at OOB 36..63, each the 52-bit BCH remainder right-aligned. Mainline's BCH4 (hardware syndrome, lib/bch correction) has the same remainder left-aligned, XORed with `bch4_polynomial`, at OOB 2+8i. `0001-mtd-rawnand-omap2-read-and-write-TI-2.6.37-legacy-BCH4.patch` adds a `nest,legacy-bch4` DT flag that keeps the old layout and converts codes. Verified in phase 2. Writes not tested yet. |
 | Bootloaders | OK | x-loader and u-boot are built from source. Stock u-boot 2012.10 passes ATAGs, so the kernel needs `ARM_APPENDED_DTB` + `ARM_ATAG_DTB_COMPAT` (DT appended to zImage, wrapped as a uImage). Both RAM boot and `nandboot1` stay as they are. |
 | Backplate MCU firmware | Not touched | Lives on the MCU; we only talk serial. |
 | Other blobs | None | No DSP/SGX use. Panel, ring sensor, backlight, PMIC and piezo need no firmware. |
@@ -85,14 +85,35 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
      ~9 s. Costs idle power; revisit with power management.
    - `vdac`, `vmmc2` and `vsim` are disabled in the DT: stock never set them,
      mainline would have applied twl4030.dtsi's voltages.
-   - A soft `reboot` doesn't reach the boot ROM's USB window; RAM boots need
-     the display held for a hardware reset.
+   - A soft `reboot` reaches the boot ROM's USB window only sometimes (one of
+     two tries); holding the display for a hardware reset is the reliable
+     way. The loader gives up after 60 s, so run it in a retry loop.
 
    Open: the CPU runs at ~300 MHz because cpufreq has no `cpu0` supply
    (`cpu0-supply = <&vcc>` would enable DVFS, i.e. VDD1 voltage changes).
 2. **NAND read-only (gate).** BCH4 config; read every partition and compare
    against `backups/nand-02AA01AC22140223-20261020-062914`; mount system-config
    and scratch read-only. No writes until clean.
+   *Passed* (2026-10-20, `scripts/nest-nand-verify.sh`). All 15 partitions
+   are `read-only` in the DT (kernel refuses write/erase/markbad), no on-flash
+   BBT. Results:
+   - Offline first: on the full raw dump, every written sector's legacy code,
+     converted, equals lib/bch's BCH(13,4) code of its data.
+   - On hardware, mainline and 2.6.37 read all 14 partitions (mtd1..mtd14)
+     byte-for-byte identically; 0 ECC failures; the one bad block (in root1)
+     matches. Partitions that differ from the backup changed since then
+     (env, boot1, scratch, and stock's root0/user-config/data/log).
+   - Mainline corrects ~920 single bitflips per full read (root0 455, root1
+     416, boot0 39). 2.6.37 corrects the same ones without counting: raw vs
+     corrected root0 differs in 449 bits, at most 2 per 512-byte sector
+     (BCH4 corrects 4). The chip is ageing where it is read most.
+   - system-config and scratch mount read-only; scratch shows the same JFFS2
+     CRC notices (0x023d07c0, 0x04477ff8) under both kernels: old damage.
+   - Gotcha: Nest's mux table gives `gpmc_d0..d15` no input enable. Applied
+     as-is, NAND reads return 0 (READ ID all zeros, probe fails with -110);
+     `gen-j49-pinmux.py` now adds it.
+   - `nest-data` mounts scratch read-only when the kernel has mtd14
+     read-only, so `/data` and the saved dropbear key still work.
 3. **Wi-Fi.** wl12xx + linux-firmware fw-5 + NVS link; wpa_supplicant on
    nl80211 with OpenSSL (getrandom exists).
 4. **Display.** omapdrm, DPI, ported Tianma panel driver, LM3530 backlight;

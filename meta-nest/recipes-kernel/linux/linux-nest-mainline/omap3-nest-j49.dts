@@ -143,6 +143,132 @@
 	power = <50>;
 };
 
+/*
+ * Micron 256 MiB 16-bit SLC NAND on CS0, mapped where u-boot maps it. ECC is
+ * BCH4 in the stock 2.6.37 kernel's OOB format (nest,legacy-bch4, see the
+ * omap2 NAND patch), so stock, u-boot and this kernel read each other's
+ * pages. Timings are omap3-beagle's (slower than u-boot's M_NAND_GPMC_*);
+ * no R/B GPIO, so the driver polls the status register. No on-flash BBT:
+ * bad blocks are scanned from the markers at boot, as stock did.
+ *
+ * Every partition is read-only (phase 2 of docs/mainline-port.md): the
+ * kernel refuses writes, erases and bad-block marking until the reads
+ * have been checked against the NAND backup. Same names and order as
+ * stock, so mtd0..mtd14 keep their numbers.
+ */
+&gpmc {
+	ranges = <0 0 0x30000000 0x1000000>;	/* CS0: 16 MiB window */
+
+	nand@0,0 {
+		compatible = "ti,omap2-nand";
+		reg = <0 0 4>;			/* NAND I/O window, 4 bytes */
+		interrupt-parent = <&gpmc>;
+		interrupts = <0 IRQ_TYPE_NONE>,	/* fifoevent */
+			     <1 IRQ_TYPE_NONE>;	/* termcount */
+		ti,nand-ecc-opt = "bch4";
+		nest,legacy-bch4;
+		nand-bus-width = <16>;
+
+		gpmc,device-width = <2>;
+		gpmc,cs-on-ns = <0>;
+		gpmc,cs-rd-off-ns = <36>;
+		gpmc,cs-wr-off-ns = <36>;
+		gpmc,adv-on-ns = <6>;
+		gpmc,adv-rd-off-ns = <24>;
+		gpmc,adv-wr-off-ns = <36>;
+		gpmc,oe-on-ns = <6>;
+		gpmc,oe-off-ns = <48>;
+		gpmc,we-on-ns = <6>;
+		gpmc,we-off-ns = <30>;
+		gpmc,rd-cycle-ns = <72>;
+		gpmc,wr-cycle-ns = <72>;
+		gpmc,access-ns = <54>;
+		gpmc,wr-access-ns = <30>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "nand0";	/* whole chip */
+				reg = <0x0 0x10000000>;
+				read-only;
+			};
+			partition@1 {
+				label = "ipl";
+				reg = <0x0 0x40000>;
+				read-only;
+			};
+			partition@40000 {
+				label = "spl0";
+				reg = <0x40000 0x180000>;
+				read-only;
+			};
+			partition@1c0000 {
+				label = "spl1";
+				reg = <0x1c0000 0x180000>;
+				read-only;
+			};
+			partition@340000 {
+				label = "env0";
+				reg = <0x340000 0x60000>;
+				read-only;
+			};
+			partition@3a0000 {
+				label = "env1";
+				reg = <0x3a0000 0x60000>;
+				read-only;
+			};
+			partition@400000 {
+				label = "boot0";
+				reg = <0x400000 0x800000>;
+				read-only;
+			};
+			partition@c00000 {
+				label = "root0";
+				reg = <0xc00000 0x2e00000>;
+				read-only;
+			};
+			partition@3a00000 {
+				label = "boot1";
+				reg = <0x3a00000 0x800000>;
+				read-only;
+			};
+			partition@4200000 {
+				label = "root1";
+				reg = <0x4200000 0x2e00000>;
+				read-only;
+			};
+			partition@7000000 {
+				label = "system-config";
+				reg = <0x7000000 0x400000>;
+				read-only;
+			};
+			partition@7400000 {
+				label = "user-config";
+				reg = <0x7400000 0x800000>;
+				read-only;
+			};
+			partition@7c00000 {
+				label = "data";
+				reg = <0x7c00000 0x1400000>;
+				read-only;
+			};
+			partition@9000000 {
+				label = "log";
+				reg = <0x9000000 0x1400000>;
+				read-only;
+			};
+			partition@a400000 {
+				label = "scratch";
+				reg = <0xa400000 0x5c00000>;
+				read-only;
+			};
+		};
+	};
+};
+
 /* Brought up in later phases. */
 &mmc1 {
 	status = "disabled";

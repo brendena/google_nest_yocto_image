@@ -1,0 +1,179 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] mtd: rawnand: omap2: read and write TI 2.6.37 legacy BCH4
+
+The Nest Learning Thermostat's NAND was written by TI's 2.6.37 omap2
+driver with OMAP_ECC_BCH4_CODE_HW: one 2048-byte step of four 7-byte
+codes stored together at the end of the 64-byte OOB, each the 52-bit
+GPMC BCH remainder right-aligned. Mainline's BCH4 software-correction
+mode computes the same remainder but stores it left-aligned and XORed
+with bch4_polynomial, at OOB offset 2 + 8 * step, so it can neither read
+nor write that flash.
+
+With "nest,legacy-bch4" on a bch4 NAND node without ELM, keep mainline's
+hardware syndrome and lib/bch correction but use the legacy OOB layout
+and convert codes between the two formats. All-0xff codes (erased pages)
+are left as they are: a legacy code of real data has its top nibble
+clear, so it is never all 0xff, and both formats give all-0xff codes for
+blank data.
+
+Checked against a full raw dump of a Nest Gen 2: every written sector's
+legacy code, converted, matches lib/bch's BCH(13, 4) code of its data
+(apart from single-bit flips in 14 stored codes).
+
+Upstream-Status: Inappropriate [board specific]
+Signed-off-by: Brenden <anotherPerson123123@proton.me>
+---
+--- a/drivers/mtd/nand/raw/omap2.c
++++ b/drivers/mtd/nand/raw/omap2.c
+@@ -167,6 +167,8 @@
+ 	struct gpmc_nand_regs		reg;
+ 	struct gpmc_nand_ops		*ops;
+ 	bool				flash_bbt;
++	/* BCH4 (SW correction) in the TI 2.6.37 kernel's OOB format */
++	bool				legacy_bch4;
+ 	/* fields specific for BCHx_HW ECC scheme */
+ 	struct device			*elm_dev;
+ 	/* NAND ready gpio */
+@@ -1721,6 +1723,13 @@
+ 		return -EINVAL;
+ 	}
+ 
++	info->legacy_bch4 = of_property_read_bool(child, "nest,legacy-bch4");
++	if (info->legacy_bch4 &&
++	    info->ecc_opt != OMAP_ECC_BCH4_CODE_HW_DETECTION_SW) {
++		dev_err(dev, "nest,legacy-bch4 needs bch4 without ELM\n");
++		return -EINVAL;
++	}
++
+ 	/* select data transfer mode */
+ 	if (!of_property_read_string(child, "ti,nand-xfer-type", &s)) {
+ 		for (i = 0; i < ARRAY_SIZE(nand_xfer_types); i++) {
+@@ -1837,6 +1846,114 @@
+ 	.free = omap_sw_ooblayout_free,
+ };
+ 
++/*
++ * Legacy BCH4 format of TI's 2.6.37 omap2 NAND driver (Nest Learning
++ * Thermostat flash): one 2048-byte ECC step of four 7-byte codes, stored
++ * together at the end of the OOB with no marker bytes. Each code is the
++ * 52-bit BCH remainder right-aligned in 7 bytes, where this driver's format
++ * is the same remainder left-aligned and XORed with bch4_polynomial.
++ */
++static int omap_legacy_bch4_ooblayout_ecc(struct mtd_info *mtd, int section,
++					  struct mtd_oob_region *oobregion)
++{
++	unsigned int total = mtd_to_nanddev(mtd)->ecc.ctx.total;
++
++	if (section)
++		return -ERANGE;
++
++	oobregion->offset = mtd->oobsize - total;
++	oobregion->length = total;
++
++	return 0;
++}
++
++static int omap_legacy_bch4_ooblayout_free(struct mtd_info *mtd, int section,
++					   struct mtd_oob_region *oobregion)
++{
++	unsigned int total = mtd_to_nanddev(mtd)->ecc.ctx.total;
++
++	if (section)
++		return -ERANGE;
++
++	oobregion->offset = BBM_LEN;
++	oobregion->length = mtd->oobsize - BBM_LEN - total;
++
++	return 0;
++}
++
++static const struct mtd_ooblayout_ops omap_legacy_bch4_ooblayout_ops = {
++	.ecc = omap_legacy_bch4_ooblayout_ecc,
++	.free = omap_legacy_bch4_ooblayout_free,
++};
++
++#define LEGACY_BCH4_MASK	GENMASK_ULL(55, 0)
++
++static u64 legacy_bch4_get(const u8 *code)
++{
++	u64 v = 0;
++	int i;
++
++	for (i = 0; i < 7; i++)
++		v = (v << 8) | code[i];
++
++	return v;
++}
++
++static void legacy_bch4_put(u8 *code, u64 v)
++{
++	int i;
++
++	for (i = 6; i >= 0; i--, v >>= 8)
++		code[i] = v & 0xff;
++}
++
++static u64 legacy_bch4_poly(void)
++{
++	return legacy_bch4_get(bch4_polynomial);
++}
++
++static int omap_calculate_ecc_legacy_bch4(struct nand_chip *chip,
++					  const u_char *dat, u_char *ecc_calc)
++{
++	int ret;
++
++	ret = omap_calculate_ecc_bch_sw(chip, dat, ecc_calc);
++	if (ret)
++		return ret;
++
++	legacy_bch4_put(ecc_calc,
++			(legacy_bch4_get(ecc_calc) ^ legacy_bch4_poly()) >> 4);
++
++	return 0;
++}
++
++/*
++ * Erased pages read back as all 0xff codes in both formats; a legacy code
++ * of real data always has its top nibble clear, so it is never all 0xff.
++ */
++static void legacy_bch4_to_native(u8 *code)
++{
++	u64 v = legacy_bch4_get(code);
++
++	if (v == LEGACY_BCH4_MASK)
++		return;
++
++	legacy_bch4_put(code, ((v << 4) & LEGACY_BCH4_MASK) ^ legacy_bch4_poly());
++}
++
++static int omap_correct_data_legacy_bch4(struct nand_chip *chip, u_char *dat,
++					 u_char *read_ecc, u_char *calc_ecc)
++{
++	u8 read_native[7], calc_native[7];
++
++	memcpy(read_native, read_ecc, sizeof(read_native));
++	memcpy(calc_native, calc_ecc, sizeof(calc_native));
++	legacy_bch4_to_native(read_native);
++	legacy_bch4_to_native(calc_native);
++
++	return rawnand_sw_bch_correct(chip, dat, read_native, calc_native);
++}
++
+ static int omap_nand_attach_chip(struct nand_chip *chip)
+ {
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+@@ -1975,6 +2092,13 @@
+ 		mtd_set_ooblayout(mtd, &omap_sw_ooblayout_ops);
+ 		/* Reserve one byte for the OMAP marker */
+ 		oobbytes_per_step	= chip->ecc.bytes + 1;
++		if (info->legacy_bch4) {
++			pr_info("nand: using TI 2.6.37 legacy BCH4 OOB format\n");
++			chip->ecc.correct	= omap_correct_data_legacy_bch4;
++			chip->ecc.calculate	= omap_calculate_ecc_legacy_bch4;
++			mtd_set_ooblayout(mtd, &omap_legacy_bch4_ooblayout_ops);
++			oobbytes_per_step	= chip->ecc.bytes;
++		}
+ 		/* Software BCH library is used for locating errors */
+ 		err = rawnand_sw_bch_init(chip);
+ 		if (err) {
