@@ -3,8 +3,8 @@
  * Nest Learning Thermostat, 2nd generation ("J49", nlmodel Display-2.x):
  * TI DM3730 (OMAP3630), 64 MiB RAM, TPS65921 PMIC, 256 MiB NAND.
  *
- * Bring-up in progress (docs/mainline-port.md). Described so far: what phase 1
- * needs to reach a shell over USB. NAND, Wi-Fi, display and inputs are added
+ * Bring-up in progress (docs/mainline-port.md). Described so far: USB
+ * (phase 1), NAND (phase 2) and Wi-Fi (phase 3). Display and inputs are added
  * from Nest's 2.6.37 board-diamond.c as each phase brings them up.
  */
 /dts-v1/;
@@ -50,6 +50,21 @@
 			record-size = <0x20000>;
 			console-size = <0x40000>;
 		};
+	};
+
+	/*
+	 * wl1271 power: gpio103 (WIFI_ENABLE) switches the module's 1.8 V
+	 * supply, as stock's "vmmc2" reg-fixed-voltage did. Off until MMC2
+	 * powers the card.
+	 */
+	wl12xx_vmmc: regulator-wl12xx {
+		compatible = "regulator-fixed";
+		regulator-name = "vwl1271";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&gpio4 7 GPIO_ACTIVE_HIGH>;	/* gpio103 */
+		startup-delay-us = <70000>;
+		enable-active-high;
 	};
 };
 
@@ -269,12 +284,37 @@
 	};
 };
 
-/* Brought up in later phases. */
-&mmc1 {
-	status = "disabled";
+/*
+ * TI wl1271 Wi-Fi on MMC2, 4-bit SDIO, IRQ on gpio102 (level high, as
+ * stock's wl12xx used without the edge-IRQ quirk). Reference clock is a
+ * 26 MHz crystal (stock: WL12XX_REFCLOCK_26_XTAL); clock-xtal needs
+ * 0002-wlcore-sdio-read-clock-xtal-from-the-device-tree.patch. MMC2 has
+ * no mmc2_clkin: 0003-ARM-omap2-pdata-quirks-MMC2-internal-clock-on-Nest-J49
+ * selects the internal loopback clock (DEVCONF1) for "nest,j49". wlcore
+ * loads ti-connectivity/wl127x-nvs.bin, which nest-wifi links to the
+ * unit's own calibration on system-config.
+ */
+&mmc2 {
+	vmmc-supply = <&wl12xx_vmmc>;
+	non-removable;
+	bus-width = <4>;
+	cap-power-off-card;
+	keep-power-in-suspend;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	wlcore: wlcore@2 {
+		compatible = "ti,wl1271";
+		reg = <2>;
+		interrupt-parent = <&gpio4>;
+		interrupts = <6 IRQ_TYPE_LEVEL_HIGH>;	/* gpio102 */
+		ref-clock-frequency = <26000000>;
+		clock-xtal;
+	};
 };
 
-&mmc2 {
+/* Not wired on J49 (stock never registers them and leaves VMMC1 off). */
+&mmc1 {
 	status = "disabled";
 };
 

@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Turn Nest's 2.6.37 J49 pin mux table into mainline device-tree pinctrl.
+"""Generate mainline device-tree pinctrl for the Nest J49 board.
 
-Usage: gen-j49-pinmux.py <2.6.37 kernel source> > omap3-nest-j49-pinmux.dtsi
+Usage: gen-j49-pinmux.py <2.6.37 kernel source> <stock pad dump> > omap3-nest-j49-pinmux.dtsi
 
-Reads arch/arm/mach-omap2/board-j49-evt-mux.c (OMAP3_MUX(PAD, flags) entries,
-the table the stock kernel applies on production J49 boards via
-display_2_1_mux_init) and mux34xx.h (pad offsets from the padconf base at
-0x48002030). The flag bits are raw pad register values, which mainline's
-pinctrl-single takes as-is, so each entry becomes one IOPAD line in the core,
+The values come from the stock pad dump (j49-stock-pads.txt): every padconf
+register as Nest's 2.6.37 kernel leaves it once booted. Stock's board mux
+table (arch/arm/mach-omap2/board-j49-evt-mux.c) is not enough on its own:
+the kernel overrides parts of it at run time (the GPMC NAND, MMC2/SDIO and
+I2C2/3 pads get input enabled), and pads it leaves out keep u-boot's setup.
+Applied as written, NAND reads return 0 and SDIO can't work.
+
+Pad names come from mux34xx.h (offsets from the padconf base at 0x48002030),
+comments from the board table; where the table disagrees with what stock
+runs, the comment says so. Values are raw pad register values, which
+pinctrl-single takes as-is, so each pad becomes one IOPAD line in the core,
 wakeup or 36xx core2 pin controller. The groups are hogged by their
 controllers, so they apply at boot like the old kernel's mux init did.
 """
@@ -16,6 +22,7 @@ import re
 import sys
 
 src = sys.argv[1] + "/arch/arm/mach-omap2/"
+dump = sys.argv[2]
 
 flag_bits = {}
 for line in open(src + "mux.h").read().replace("\\\n", " ").splitlines():
@@ -31,11 +38,37 @@ def flag_value(name, depth=0):
     return int(eval(expr, {"__builtins__": {}}))
 
 
-offsets = {}
+names = {}
 for line in open(src + "mux34xx.h"):
     m = re.match(r"#define\s+OMAP3_CONTROL_PADCONF_(\w+)_OFFSET\s+(0x[0-9a-fA-F]+)", line)
     if m:
-        offsets[m.group(1)] = int(m.group(2), 16)
+        names.setdefault(0x2030 + int(m.group(2), 16), m.group(1).lower())
+
+# What stock's board table asks for, by pad address.
+table = {}
+for line in open(src + "board-j49-evt-mux.c"):
+    m = re.search(r"OMAP3_MUX\((\w+),\s*([^)]*)\)", line)
+    if not m or line.lstrip().startswith("//"):
+        continue
+    off = None
+    for l2 in open(src + "mux34xx.h"):
+        m2 = re.match(r"#define\s+OMAP3_CONTROL_PADCONF_%s_OFFSET\s+(0x[0-9a-fA-F]+)" % m.group(1), l2)
+        if m2:
+            off = int(m2.group(1), 16)
+            break
+    if off is None:
+        sys.exit("no padconf offset for %s" % m.group(1))
+    value = 0
+    for f in m.group(2).split("|"):
+        value |= flag_value(f.strip())
+    comment = line.split("//", 1)[1].strip() if "//" in line else ""
+    table[0x2030 + off] = (value, comment)
+
+live = {}
+for line in open(dump):
+    m = re.match(r"(0x[0-9a-fA-F]{4})\s+(0x[0-9a-fA-F]{4})\s*$", line)
+    if m:
+        live[int(m.group(1), 16)] = int(m.group(2), 16)
 
 # Pad controllers in mainline omap3.dtsi / omap36xx.dtsi, by physical range.
 CONTROLLERS = [
@@ -44,45 +77,29 @@ CONTROLLERS = [
     ("omap3_pmx_wkup", "OMAP3_WKUP_IOPAD", 0x2a00, 0x2a5c),
 ]
 
-entries = {}
-order = []
-for line in open(src + "board-j49-evt-mux.c"):
-    m = re.search(r"OMAP3_MUX\((\w+),\s*([^)]*)\)", line)
-    if not m or line.lstrip().startswith("//"):
-        continue
-    pad, flags = m.group(1), m.group(2)
-    value = 0
-    for f in flags.split("|"):
-        value |= flag_value(f.strip())
-    comment = line.split("//", 1)[1].strip() if "//" in line else ""
-    # The table gives the NAND data lines no input enable. Applied as-is,
-    # every NAND read returns 0 (READ ID gave all zeros on hardware until
-    # these were set); how stock's kernel gets away with it is unclear.
-    if re.fullmatch(r"GPMC_D\d+", pad):
-        value |= flag_value("OMAP_INPUT_EN")
-        comment = (comment + ", " if comment else "") + "input enabled (not in stock table)"
-    if pad not in entries:
-        order.append(pad)
-    entries[pad] = (value, comment)
-
 groups = {name: [] for name, *_ in CONTROLLERS}
-for pad in order:
-    if pad not in offsets:
-        sys.exit("no padconf offset for %s" % pad)
-    addr = 0x2030 + offsets[pad]
+differ = 0
+for addr in sorted(live):
+    value = live[addr]
+    note = names.get(addr, "pad 0x%04x" % addr)
+    if addr in table:
+        want, comment = table[addr]
+        if comment:
+            note += ", " + comment
+        if want != value:
+            note += " (stock table: 0x%04x)" % want
+            differ += 1
     for name, macro, lo, hi in CONTROLLERS:
         if lo <= addr < hi:
-            value, comment = entries[pad]
-            note = pad.lower() + (", " + comment if comment else "")
             groups[name].append("\t\t\t%s(0x%04x, 0x%04x)\t/* %s */" % (macro, addr, value, note))
             break
     else:
-        sys.exit("pad %s at 0x%04x is outside the known pad controllers" % (pad, addr))
+        sys.exit("pad 0x%04x is outside the known pad controllers" % addr)
 
 print("// SPDX-License-Identifier: GPL-2.0-only")
 print("/*")
-print(" * Generated by gen-j49-pinmux.py from Nest's 2.6.37 board-j49-evt-mux.c")
-print(" * (production J49 boards). Do not edit by hand.")
+print(" * Generated by gen-j49-pinmux.py from the pad state of Nest's 2.6.37")
+print(" * kernel on a production J49 board (j49-stock-pads.txt). Do not edit by hand.")
 print(" */")
 for name, macro, lo, hi in CONTROLLERS:
     if not groups[name]:
@@ -96,4 +113,4 @@ for name, macro, lo, hi in CONTROLLERS:
     print("\t\t>;")
     print("\t};")
     print("};")
-print("\n/* %d pads */" % len(order), file=sys.stderr)
+print("\n/* %d pads, %d differ from stock's board table */" % (len(live), differ), file=sys.stderr)

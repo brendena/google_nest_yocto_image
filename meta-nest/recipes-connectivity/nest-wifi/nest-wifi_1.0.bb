@@ -1,4 +1,4 @@
-SUMMARY = "Wi-Fi for the Nest: stock compat-wireless wl12xx stack, fw-4 firmware and NVS link"
+SUMMARY = "Wi-Fi for the Nest: wl12xx stack, firmware and NVS link (stock's on 2.6.37, mainline's on nest-mainline)"
 DESCRIPTION = "Installs the Wi-Fi modules and firmware that stock Nest firmware \
 ships, taken from the user's own NAND backup by scripts/nest-extract-stock-wifi.sh, \
 and loads them at boot. The per-unit NVS calibration is used read-only from \
@@ -55,3 +55,24 @@ do_install() {
 }
 
 FILES:${PN} += "${nonarch_base_libdir}/nest-wifi ${nonarch_base_libdir}/firmware"
+
+# Mainline kernel: its own wl12xx modules, linux-firmware's fw-5 and the NVS
+# under the name mainline asks for. Nothing from the stock firmware.
+SRC_URI:append:nest-mainline = " file://nest-wifi-mainline.init"
+RDEPENDS:${PN}:nest-mainline = "busybox wpa-supplicant wl127x-firmware \
+    wireless-regdb-static kernel-module-wl12xx kernel-module-wlcore-sdio"
+
+do_install:nest-mainline() {
+    # Mainline requests ti-connectivity/wl127x-nvs.bin. linux-firmware has a
+    # generic file of that name; this link to the unit's own 912-byte NVS
+    # must be the one installed (wl127x-firmware leaves it out).
+    fw=${D}${nonarch_base_libdir}/firmware/ti-connectivity
+    install -d $fw
+    ln -sf /media/system-config/wl12xx-nvs.bin $fw/wl127x-nvs.bin
+
+    install -d ${D}${sysconfdir}/init.d ${D}${sysconfdir}/modprobe.d
+    install -m 0755 ${WORKDIR}/nest-wifi-mainline.init ${D}${sysconfdir}/init.d/nest-wifi
+    # Keep mdev (coldplug and hotplug) from loading it before the NVS is
+    # mounted; nest-wifi loads it by name.
+    echo "blacklist wlcore_sdio" > ${D}${sysconfdir}/modprobe.d/nest-wifi.conf
+}

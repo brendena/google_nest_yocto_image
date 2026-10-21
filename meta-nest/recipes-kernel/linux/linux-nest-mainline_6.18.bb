@@ -11,6 +11,8 @@ PV = "${LINUX_VERSION}"
 
 SRC_URI = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${PV}.tar.xz \
     file://0001-mtd-rawnand-omap2-read-and-write-TI-2.6.37-legacy-BCH4.patch \
+    file://0002-wlcore-sdio-read-clock-xtal-from-the-device-tree.patch \
+    file://0003-ARM-omap2-pdata-quirks-MMC2-internal-clock-on-Nest-J49.patch \
     file://omap3-nest-j49.dts \
     file://omap3-nest-j49-pinmux.dtsi \
     file://nest-mainline.cfg \
@@ -27,9 +29,18 @@ DTS_DIR = "${S}/arch/arm/boot/dts/ti/omap"
 # kernel-base would pull the kernel image into the initramfs (/boot).
 RRECOMMENDS:${KERNEL_PACKAGE_NAME}-base = ""
 
+# kernel.bbclass bundles the initramfs by passing CONFIG_INITRAMFS_SOURCE on
+# the make command line, so Kconfig never offers the compression choice and
+# kbuild links the cpio in raw: 10.7 MB of the 64 MB RAM, held until it is
+# unpacked into tmpfs next to it. With the Wi-Fi stack added that ran out of
+# memory ("Kernel panic - not syncing: write error" at 2 s). XZ keeps it at
+# ~3.5 MB; gzip would also work but makes the uImage too big for boot1, since
+# the outer LZMA can't shrink it further.
+KERNEL_EXTRA_ARGS += "CONFIG_INITRAMFS_COMPRESSION_XZ=y"
+
 do_configure:prepend() {
     # The board DT lives in the layer; omap3-nest-j49-pinmux.dtsi is generated
-    # from Nest's 2.6.37 pin mux table by gen-j49-pinmux.py.
+    # from the stock pad dump by gen-j49-pinmux.py.
     install -m 0644 ${WORKDIR}/omap3-nest-j49.dts ${WORKDIR}/omap3-nest-j49-pinmux.dtsi ${DTS_DIR}/
     grep -q 'omap3-nest-j49.dtb' ${DTS_DIR}/Makefile || \
         sed -i 's/^\(\tomap3-n9.dtb \\\)$/\1\n\tomap3-nest-j49.dtb \\/' ${DTS_DIR}/Makefile

@@ -1,0 +1,22 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] wlcore: sdio: read clock-xtal from the device tree
+
+The ti,wlcore binding has a "clock-xtal" flag for a reference clock
+generated from a crystal, and wl12xx picks WL12XX_REFCLOCK_26_XTAL or
+_38_XTAL from it, but only the SPI glue reads it. Over SDIO the flag is
+ignored and the chip is booted as if fed by an external oscillator.
+
+The Nest Learning Thermostat Gen 2 has a wl1271 on SDIO clocked by a
+26 MHz crystal (its 2.6.37 board file passes WL12XX_REFCLOCK_26_XTAL).
+Read the flag in the SDIO glue too.
+
+--- a/drivers/net/wireless/ti/wlcore/sdio.c
++++ b/drivers/net/wireless/ti/wlcore/sdio.c
+@@ -241,6 +241,7 @@ static int wlcore_probe_of(struct device *dev, int *irq, int *wakeirq,
+ 			     &pdev_data->ref_clock_freq);
+ 	of_property_read_u32(np, "tcxo-clock-frequency",
+ 			     &pdev_data->tcxo_clock_freq);
++	pdev_data->ref_clock_xtal = of_property_read_bool(np, "clock-xtal");
+ 
+ 	return 0;
+ }

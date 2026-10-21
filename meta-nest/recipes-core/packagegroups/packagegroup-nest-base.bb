@@ -19,6 +19,3 @@ RDEPENDS:${PN} = " \
     nest-status \
 "
 
-# The stock compat-wireless modules only load into Nest's 2.6.37 kernel; the
-# mainline kernel gets its own Wi-Fi setup (docs/mainline-port.md, phase 3).
-RDEPENDS:${PN}:remove:nest-mainline = "nest-wifi"

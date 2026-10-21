@@ -116,6 +116,28 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
      read-only, so `/data` and the saved dropbear key still work.
 3. **Wi-Fi.** wl12xx + linux-firmware fw-5 + NVS link; wpa_supplicant on
    nl80211 with OpenSSL (getrandom exists).
+   *Done* (2026-10-21, RAM boot): wl1271 on MMC2 (`vwl1271` fixed regulator
+   on gpio103, 70 ms; IRQ gpio102 level-high; 26 MHz XTAL), fw-5
+   6.3.10.0.142 boots with the unit's NVS (MAC 18:b4:30:...), `nest-wifi`
+   joins WPA2 over nl80211 at ~35 s, DHCP, internet and ssh over Wi-Fi work.
+   wpa_supplicant stays on its internal TLS. Fixes found on the way:
+   - Out of memory at 2 s (`Kernel panic - not syncing: write error`, read
+     back from ramoops): kernel.bbclass links the initramfs in uncompressed
+     (10.7 MB) and omap2plus reserves 16 MB CMA. Now XZ
+     (`KERNEL_EXTRA_ARGS`) and 4 MB CMA; ~20 MB available after boot.
+   - `mmc1: Failed to initialize a non-removable card`: MMC2 clocks from
+     the absent `mmc2_clkin` unless DEVCONF1.MMCSDIO2ADPCLKISEL is set;
+     mainline only sets it per board (patch 0003, `nest,j49`).
+   - Mainline's SDIO glue ignores `clock-xtal` (patch 0002).
+   - PTK install failed with -ENOENT after the 4-way handshake: mac80211
+     needs `ccm(aes)`, and CCM/CTR as modules never reached the image;
+     now built in.
+   - The pinmux is now generated from the stock kernel's live pad state
+     (`j49-stock-pads.txt`, read with `tools/gpmcprobe`), not its table.
+
+   Open: the first auth attempt after boot always times out (three tries in
+   60 ms) and the retry ~6 s later works; scanning takes ~14 s before that.
+   The uImage is 7.77 MiB, ~240 KiB short of `boot1`'s 8 MiB (phase 7).
 4. **Display.** omapdrm, DPI, ported Tianma panel driver, LM3530 backlight;
    `nest-status` on `/dev/fb0`.
 5. **Inputs and sound.** Power button, ported ADBS-A330 driver, pwm-beeper.

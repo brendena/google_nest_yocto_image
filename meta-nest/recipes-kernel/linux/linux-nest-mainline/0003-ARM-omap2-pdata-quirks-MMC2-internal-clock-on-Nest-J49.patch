@@ -1,0 +1,22 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] ARM: omap2: pdata-quirks: MMC2 internal clock on Nest J49
+
+The Nest Learning Thermostat Gen 2 (J49) has its wl1271 Wi-Fi on MMC2
+with no external mmc2_clkin. OMAP3 MMC2 takes its input clock from that
+pin unless CONTROL_DEVCONF1.MMCSDIO2ADPCLKISEL selects the internal
+loopback, and nothing else sets the bit, so every command times out
+("mmc1: Failed to initialize a non-removable card"). Nest's 2.6.37
+kernel set it through ext_clock = false in the board's hsmmc info.
+
+Set it from the quirk table, as for the N9/N950 and others.
+
+--- a/arch/arm/mach-omap2/pdata-quirks.c
++++ b/arch/arm/mach-omap2/pdata-quirks.c
+@@ -511,6 +511,7 @@
+ 	{ "nokia,omap3-n9", hsmmc2_internal_input_clk, },
+ 	{ "nokia,omap3-n950", hsmmc2_internal_input_clk, },
+ 	{ "logicpd,dm3730-torpedo-devkit", omap3_logicpd_torpedo_init, },
++	{ "nest,j49", hsmmc2_internal_input_clk, },
+ 	{ "ti,omap3-evm-37xx", omap3_evm_legacy_init, },
+ 	{ "ti,am3517-evm", am3517_evm_legacy_init, },
+ 	{ "technexion,omap3-tao3530", omap3_tao3530_legacy_init, },
