@@ -4,8 +4,8 @@
  * TI DM3730 (OMAP3630), 64 MiB RAM, TPS65921 PMIC, 256 MiB NAND.
  *
  * Bring-up in progress (docs/mainline-port.md). Described so far: USB
- * (phase 1), NAND (phase 2), Wi-Fi (phase 3) and display (phase 4). Inputs
- * are added from Nest's 2.6.37 board-diamond.c as their phase brings them up.
+ * (phase 1), NAND (phase 2), Wi-Fi (phase 3), display (phase 4), inputs and
+ * piezo (phase 5), all from Nest's 2.6.37 board-diamond.c.
  */
 /dts-v1/;
 
@@ -83,6 +83,27 @@
 		compatible = "led-backlight";
 		leds = <&lcd_bl_led>;
 		default-brightness-level = <108>;	/* stock's 0x6c */
+	};
+
+	/* Piezo driver enable, gpio58 active low: on only while sounding */
+	piezo_amp: regulator-piezo-amp {
+		compatible = "regulator-fixed";
+		regulator-name = "piezo-amp";
+		gpio = <&gpio2 26 GPIO_ACTIVE_HIGH>;	/* gpio58, low = on */
+	};
+
+	/* Piezo drive: GPT11 PWM on gpmc_ncs6, from sys_ck as stock's omap-pwm */
+	pwm11: pwm-11 {
+		compatible = "ti,omap-dmtimer-pwm";
+		ti,timers = <&timer11>;
+		#pwm-cells = <3>;
+		ti,clock-source = <0x00>;	/* timer_sys_ck */
+	};
+
+	beeper {
+		compatible = "pwm-beeper";
+		pwms = <&pwm11 0 1000000 0>;
+		amp-supply = <&piezo_amp>;
 	};
 };
 
@@ -174,6 +195,24 @@
 &vaux2 {
 	regulator-min-microvolt = <2800000>;
 	regulator-max-microvolt = <2800000>;
+};
+
+/*
+ * Ring: ADBS-A320/A350 optical sensor at 0x57 (patch 0006), 400 kHz as
+ * stock. On J49 stock counts the sensor's Y axis without inverting it;
+ * it is powered from VIO.
+ */
+&i2c2 {
+	clock-frequency = <400000>;
+
+	ring@57 {
+		compatible = "avago,adbs-a330";
+		reg = <0x57>;
+		interrupts-extended = <&gpio4 12 IRQ_TYPE_LEVEL_LOW>;	/* gpio108, MOTION# */
+		reset-gpios = <&gpio4 14 GPIO_ACTIVE_LOW>;		/* gpio110 */
+		shutdown-gpios = <&gpio4 5 GPIO_ACTIVE_HIGH>;		/* gpio101 */
+		avago,delta-y;
+	};
 };
 
 /* Backlight driver: LM3530 at 0x36, 400 kHz as stock */

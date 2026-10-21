@@ -15,6 +15,7 @@ SRC_URI = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${PV}.tar.xz \
     file://0003-ARM-omap2-pdata-quirks-MMC2-internal-clock-on-Nest-J49.patch \
     file://0004-drm-panel-add-Tianma-TM025ZDZ01.patch \
     file://0005-leds-lm3530-probe-from-the-device-tree.patch \
+    file://0006-Input-add-Avago-ADBS-A320-A350-ring-driver.patch \
     file://omap3-nest-j49.dts \
     file://omap3-nest-j49-pinmux.dtsi \
     file://nest-mainline.cfg \

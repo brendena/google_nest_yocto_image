@@ -39,7 +39,7 @@ this mode written out.
  obj-$(CONFIG_DRM_PANEL_TPO_TPG110) += panel-tpo-tpg110.o
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-tianma-tm025zdz01.c
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,295 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Tianma TM025ZDZ01: 2.5" 320x320 TFT LCD with a Samsung S6D05A1
@@ -236,9 +236,13 @@ this mode written out.
 +	/*
 +	 * As stock: data driven on the falling edge so it is stable when the
 +	 * panel samples on the rising one, and DE inverted (with DE active
-+	 * high the panel drops the last column).
++	 * high the panel drops the last column). HSYNC/VSYNC go on the other
++	 * edge from the data, as stock's DISPC (ONOFF = 0) drove them: with
++	 * both on the falling edge the panel shows its first frame and then
++	 * keeps showing it from GRAM, ignoring the RGB stream.
 +	 */
 +	connector->display_info.bus_flags = DRM_BUS_FLAG_PIXDATA_DRIVE_NEGEDGE |
++					    DRM_BUS_FLAG_SYNC_DRIVE_POSEDGE |
 +					    DRM_BUS_FLAG_DE_LOW;
 +	drm_display_info_set_bus_formats(&connector->display_info,
 +					 &bus_format, 1);

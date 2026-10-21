@@ -1,0 +1,334 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] Input: add Avago ADBS-A320/A350 ring driver
+
+The Nest Learning Thermostat (2nd generation) reads its outer ring with
+an Avago ADBS-A320/A350 optical finger navigation sensor on I2C. Port
+Nest's 2.6.37 driver: same power-up, register setup and REL_X events on
+an input device named "avago-adbs-a330", with GPIOs, IRQ and axis from
+the device tree, a threaded level IRQ and reports rate-limited to the
+stock 60 Hz only while the ring moves.
+
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -50,6 +50,17 @@
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called ab8500-ponkey.
+ 
++config INPUT_ADBS_A330
++	tristate "Avago ADBS-A320/A350 optical finger navigation ring"
++	depends on I2C && GPIOLIB
++	help
++	  Say Y here to use an Avago ADBS-A320 or ADBS-A350 optical finger
++	  navigation sensor as a rotary encoder reporting REL_X, as in the
++	  ring of the Nest Learning Thermostat (2nd generation).
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called adbs-a330.
++
+ config INPUT_AD714X
+ 	tristate "Analog Devices AD714x Capacitance Touch Sensor"
+ 	help
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -9,6 +9,7 @@
+ obj-$(CONFIG_INPUT_88PM80X_ONKEY)	+= 88pm80x_onkey.o
+ obj-$(CONFIG_INPUT_88PM886_ONKEY)	+= 88pm886-onkey.o
+ obj-$(CONFIG_INPUT_AB8500_PONKEY)	+= ab8500-ponkey.o
++obj-$(CONFIG_INPUT_ADBS_A330)		+= adbs-a330.o
+ obj-$(CONFIG_INPUT_AD714X)		+= ad714x.o
+ obj-$(CONFIG_INPUT_AD714X_I2C)		+= ad714x-i2c.o
+ obj-$(CONFIG_INPUT_AD714X_SPI)		+= ad714x-spi.o
+--- /dev/null
++++ b/drivers/input/misc/adbs-a330.c
+@@ -0,0 +1,291 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Avago ADBS-A320 / ADBS-A350 optical finger navigation sensor, used as a
++ * rotary encoder: the Nest Learning Thermostat (2nd generation) reads the
++ * inside of its outer ring with one.
++ *
++ * Ported from Nest's 2.6.37 driver (drivers/input/misc/adbs-a330.c), with
++ * the same power-up, register setup and events: deltas along one sensor
++ * axis add up and are reported as REL_X on an input device named
++ * "avago-adbs-a330". Motion (level low) stays asserted until DELTA_X and
++ * DELTA_Y have been read back to zero. Stock reported from a free-running
++ * 60 Hz timer; here the first motion schedules a report 16 ms later, so
++ * the rate is the same but nothing runs while the ring is still.
++ */
++
++#include <linux/atomic.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/interrupt.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/property.h>
++#include <linux/workqueue.h>
++
++#define ADBS_REG_PRODUCT_ID		0x00
++#define ADBS_REG_REVISION_ID		0x01
++#define ADBS_REG_DELTA_X		0x03
++#define ADBS_REG_DELTA_Y		0x04
++#define ADBS_REG_MOTION_CONTROL		0x1d
++#define ADBS_REG_OFN_ENGINE		0x60
++#define ADBS_REG_OFN_ENGINE2		0x61
++#define ADBS_REG_OFN_RESOLUTION		0x62
++#define ADBS_REG_OFN_SPEED_CONTROL	0x63
++#define ADBS_REG_GPIO_CTRL		0x6c
++
++#define ADBS_A320_PRODUCT_ID		0x83
++#define ADBS_A320_REVISION_ID		0x01
++#define ADBS_A350_PRODUCT_ID		0x88
++#define ADBS_A350_REVISION_ID		0x00
++
++#define ADBS_REPORT_MS			16
++/* Delta reads per interrupt; Motion re-raises it if there is more */
++#define ADBS_MAX_READS			16
++
++struct adbs_a330 {
++	struct i2c_client *client;
++	struct input_dev *input;
++	struct gpio_desc *reset;
++	struct gpio_desc *shutdown;
++	struct delayed_work report;
++	atomic_t pending;
++	bool delta_y;
++	bool invert;
++};
++
++static int adbs_a330_write(struct i2c_client *client, u8 reg, u8 val)
++{
++	int ret = i2c_smbus_write_byte_data(client, reg, val);
++
++	usleep_range(30, 50);
++	return ret;
++}
++
++static int adbs_a330_update(struct i2c_client *client, u8 reg, u8 mask, u8 val)
++{
++	int ret = i2c_smbus_read_byte_data(client, reg);
++
++	if (ret < 0)
++		return ret;
++	return adbs_a330_write(client, reg, (ret & ~mask) | val);
++}
++
++static int adbs_a350_init(struct i2c_client *client)
++{
++	int ret;
++
++	/* Start-up sequence */
++	ret = adbs_a330_write(client, ADBS_REG_OFN_ENGINE, 0xe4);
++	if (!ret)
++		ret = adbs_a330_write(client, ADBS_REG_OFN_ENGINE2, 0xc9);
++	/* GPIO pin: active-low output */
++	if (!ret)
++		ret = adbs_a330_write(client, ADBS_REG_GPIO_CTRL, 0x00);
++	/* No soft-click or button-click interrupts */
++	if (!ret)
++		ret = adbs_a330_write(client, ADBS_REG_MOTION_CONTROL, 0x0e);
++	if (!ret)
++		ret = adbs_a330_update(client, ADBS_REG_OFN_RESOLUTION,
++				       0xf << 4, 0x1 << 4);
++	/* Manual resolution control */
++	if (!ret)
++		ret = adbs_a330_write(client, ADBS_REG_OFN_ENGINE, 0x84);
++	return ret;
++}
++
++static int adbs_a320_init(struct i2c_client *client)
++{
++	return adbs_a330_update(client, ADBS_REG_OFN_RESOLUTION,
++				0x7 << 3, 0x1 << 3);
++}
++
++static int adbs_a330_power_on(struct adbs_a330 *adbs)
++{
++	struct i2c_client *client = adbs->client;
++	struct device *dev = &client->dev;
++	int product, revision, ret;
++
++	gpiod_set_value_cansleep(adbs->shutdown, 0);
++	/* Up to 500 us per the datasheet; stock doubled it */
++	usleep_range(1000, 1500);
++
++	gpiod_set_value_cansleep(adbs->reset, 1);
++	udelay(20);
++	gpiod_set_value_cansleep(adbs->reset, 0);
++
++	product = i2c_smbus_read_byte_data(client, ADBS_REG_PRODUCT_ID);
++	if (product < 0)
++		return dev_err_probe(dev, product, "no response\n");
++	revision = i2c_smbus_read_byte_data(client, ADBS_REG_REVISION_ID);
++	if (revision < 0)
++		return revision;
++
++	if (!(product == ADBS_A320_PRODUCT_ID && revision == ADBS_A320_REVISION_ID) &&
++	    !(product == ADBS_A350_PRODUCT_ID && revision == ADBS_A350_REVISION_ID))
++		return dev_err_probe(dev, -ENODEV,
++				     "unknown sensor %02x rev %02x\n",
++				     product, revision);
++
++	usleep_range(500, 600);
++	/* Stock reads this once before setting the sensor up */
++	i2c_smbus_read_byte_data(client, ADBS_REG_OFN_SPEED_CONTROL);
++
++	if (product == ADBS_A350_PRODUCT_ID)
++		ret = adbs_a350_init(client);
++	else
++		ret = adbs_a320_init(client);
++	if (ret)
++		return ret;
++
++	ret = adbs_a330_update(client, ADBS_REG_OFN_SPEED_CONTROL,
++			       0x3, 0x1 << 1);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "ADBS-A%s rev %02x\n",
++		 product == ADBS_A350_PRODUCT_ID ? "350" : "320", revision);
++	return 0;
++}
++
++static void adbs_a330_power_off(void *data)
++{
++	struct adbs_a330 *adbs = data;
++
++	gpiod_set_value_cansleep(adbs->shutdown, 1);
++}
++
++static irqreturn_t adbs_a330_irq(int irq, void *dev_id)
++{
++	struct adbs_a330 *adbs = dev_id;
++	struct i2c_client *client = adbs->client;
++	int i, dx, dy, sum = 0;
++
++	for (i = 0; i < ADBS_MAX_READS; i++) {
++		dx = i2c_smbus_read_byte_data(client, ADBS_REG_DELTA_X);
++		if (dx < 0)
++			break;
++		dy = i2c_smbus_read_byte_data(client, ADBS_REG_DELTA_Y);
++		if (dy < 0)
++			break;
++		if (!dx && !dy)
++			break;
++		sum += adbs->delta_y ? (s8)dy : (s8)dx;
++	}
++
++	if (sum) {
++		atomic_add(sum, &adbs->pending);
++		schedule_delayed_work(&adbs->report,
++				      msecs_to_jiffies(ADBS_REPORT_MS));
++	}
++
++	return IRQ_HANDLED;
++}
++
++static void adbs_a330_report(struct work_struct *work)
++{
++	struct adbs_a330 *adbs = container_of(to_delayed_work(work),
++					      struct adbs_a330, report);
++	int delta = atomic_xchg(&adbs->pending, 0);
++
++	if (delta) {
++		input_report_rel(adbs->input, REL_X,
++				 adbs->invert ? -delta : delta);
++		input_sync(adbs->input);
++	}
++}
++
++static void adbs_a330_cancel_report(void *data)
++{
++	struct adbs_a330 *adbs = data;
++
++	cancel_delayed_work_sync(&adbs->report);
++}
++
++static int adbs_a330_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct adbs_a330 *adbs;
++	int ret;
++
++	if (!i2c_check_functionality(client->adapter,
++				     I2C_FUNC_SMBUS_BYTE_DATA))
++		return -EIO;
++
++	adbs = devm_kzalloc(dev, sizeof(*adbs), GFP_KERNEL);
++	if (!adbs)
++		return -ENOMEM;
++
++	adbs->client = client;
++	adbs->delta_y = device_property_read_bool(dev, "avago,delta-y");
++	adbs->invert = device_property_read_bool(dev, "avago,invert");
++	atomic_set(&adbs->pending, 0);
++	INIT_DELAYED_WORK(&adbs->report, adbs_a330_report);
++
++	/* Out of reset, but shut down until power-up */
++	adbs->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(adbs->reset))
++		return dev_err_probe(dev, PTR_ERR(adbs->reset), "no reset GPIO\n");
++	adbs->shutdown = devm_gpiod_get(dev, "shutdown", GPIOD_OUT_HIGH);
++	if (IS_ERR(adbs->shutdown))
++		return dev_err_probe(dev, PTR_ERR(adbs->shutdown),
++				     "no shutdown GPIO\n");
++
++	ret = devm_add_action_or_reset(dev, adbs_a330_power_off, adbs);
++	if (ret)
++		return ret;
++
++	ret = adbs_a330_power_on(adbs);
++	if (ret)
++		return ret;
++
++	adbs->input = devm_input_allocate_device(dev);
++	if (!adbs->input)
++		return -ENOMEM;
++
++	/* The name stock used, which userspace looks for */
++	adbs->input->name = "avago-adbs-a330";
++	adbs->input->id.bustype = BUS_I2C;
++	input_set_capability(adbs->input, EV_REL, REL_X);
++
++	ret = input_register_device(adbs->input);
++	if (ret)
++		return ret;
++
++	ret = devm_add_action_or_reset(dev, adbs_a330_cancel_report, adbs);
++	if (ret)
++		return ret;
++
++	ret = devm_request_threaded_irq(dev, client->irq, NULL, adbs_a330_irq,
++					IRQF_ONESHOT, "adbs-a330", adbs);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot request IRQ\n");
++
++	return 0;
++}
++
++static const struct of_device_id adbs_a330_of_match[] = {
++	{ .compatible = "avago,adbs-a330" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, adbs_a330_of_match);
++
++static const struct i2c_device_id adbs_a330_id[] = {
++	{ "adbs-a330" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, adbs_a330_id);
++
++static struct i2c_driver adbs_a330_driver = {
++	.driver = {
++		.name = "adbs-a330",
++		.of_match_table = adbs_a330_of_match,
++	},
++	.probe = adbs_a330_probe,
++	.id_table = adbs_a330_id,
++};
++module_i2c_driver(adbs_a330_driver);
++
++MODULE_DESCRIPTION("Avago ADBS-A320/A350 optical finger navigation ring driver");
++MODULE_LICENSE("GPL");
