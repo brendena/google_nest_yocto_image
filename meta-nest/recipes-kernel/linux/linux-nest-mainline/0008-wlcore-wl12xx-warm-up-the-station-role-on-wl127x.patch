@@ -1,0 +1,81 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] wlcore/wl12xx: warm up the station role on wl127x
+
+On a wl1271 (PG20, firmware 6.3.10.0.142, Nest Learning Thermostat 2nd
+generation) the first authentication after every firmware boot fails:
+the auth frame of all three tries comes back with "failures 10 ...
+status 0x3" (retries exceeded, never acked), and the connection only
+succeeds on the next attempt, when the station role is started for the
+second time. Waiting longer after the boot does not help, nor does
+leaving out the tx power command sent before the role start; starting
+and stopping one station role first does (first try in 3 of 3 firmware
+boots, against 0 of 6 without).
+
+Add WLCORE_QUIRK_STA_ROLE_WARMUP: on the first join after the firmware
+booted, start and stop a station role before the real one. Set it for
+wl127x PG20, the chip it was seen on.
+
+--- a/drivers/net/wireless/ti/wl12xx/main.c
++++ b/drivers/net/wireless/ti/wl12xx/main.c
+@@ -658,7 +658,8 @@
+ 		wl->quirks |= WLCORE_QUIRK_LEGACY_NVS |
+ 			      WLCORE_QUIRK_DUAL_PROBE_TMPL |
+ 			      WLCORE_QUIRK_TKIP_HEADER_SPACE |
+-			      WLCORE_QUIRK_AP_ZERO_SESSION_ID;
++			      WLCORE_QUIRK_AP_ZERO_SESSION_ID |
++			      WLCORE_QUIRK_STA_ROLE_WARMUP;
+ 		wl->plt_fw_name = WL127X_PLT_FW_NAME;
+ 		wl->sr_fw_name = WL127X_FW_NAME_SINGLE;
+ 		wl->mr_fw_name = WL127X_FW_NAME_MULTI;
+--- a/drivers/net/wireless/ti/wlcore/main.c
++++ b/drivers/net/wireless/ti/wlcore/main.c
+@@ -2437,6 +2437,7 @@
+ 	wl1271_debug(DEBUG_MAC80211, "11a is %ssupported",
+ 		     wl->enable_11a ? "" : "not ");
+ 
++	wl->sta_role_warm = false;
+ 	wl->state = WLCORE_STATE_ON;
+ out:
+ 	return ret;
+@@ -2927,6 +2928,16 @@
+ 	/* clear encryption type */
+ 	wlvif->encryption_type = KEY_NONE;
+ 
++	if (!is_ibss && (wl->quirks & WLCORE_QUIRK_STA_ROLE_WARMUP) &&
++	    !wl->sta_role_warm) {
++		ret = wl12xx_cmd_role_start_sta(wl, wlvif);
++		if (!ret)
++			ret = wl12xx_cmd_role_stop_sta(wl, wlvif);
++		if (ret < 0)
++			return ret;
++		wl->sta_role_warm = true;
++	}
++
+ 	if (is_ibss)
+ 		ret = wl12xx_cmd_role_start_ibss(wl, wlvif);
+ 	else
+--- a/drivers/net/wireless/ti/wlcore/wlcore.h
++++ b/drivers/net/wireless/ti/wlcore/wlcore.h
+@@ -355,6 +355,9 @@
+ 
+ 	bool sg_enabled;
+ 
++	/* a station role was started since the FW booted (STA_ROLE_WARMUP) */
++	bool sta_role_warm;
++
+ 	bool enable_11a;
+ 
+ 	int recovery_count;
+@@ -577,6 +580,12 @@
+ /* The FW only support a zero session id for AP */
+ #define WLCORE_QUIRK_AP_ZERO_SESSION_ID		BIT(12)
+ 
++/*
++ * Frames sent on the first station role started after the FW booted are
++ * never acked: start and stop one station role before the real one
++ */
++#define WLCORE_QUIRK_STA_ROLE_WARMUP		BIT(13)
++
+ /* TODO: move all these common registers and values elsewhere */
+ #define HW_ACCESS_ELP_CTRL_REG		0x1FFFC
+ 

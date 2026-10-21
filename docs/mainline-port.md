@@ -135,8 +135,18 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
    - The pinmux is now generated from the stock kernel's live pad state
      (`j49-stock-pads.txt`, read with `tools/gpmcprobe`), not its table.
 
-   Open: the first auth attempt after boot always times out (three tries in
-   60 ms) and the retry ~6 s later works; scanning takes ~14 s before that.
+   - The first authentication after every firmware boot failed: all three
+     tries came back "failures 10 ... status 0x3" (never acked); the next
+     attempt, the second station role start, always worked. Not timing (25 s
+     after boot still failed) and not the tx power command sent before the
+     role start (left out: still failed). Starting and stopping one station
+     role first fixes it: patch 0008 (WLCORE_QUIRK_STA_ROLE_WARMUP, wl127x
+     PG20). Boot, 3 fresh firmware boots and a reconnect: one auth frame
+     each, no timeouts. Traced with `wlcore debug_level` (0x3860 =
+     event, tx, mac80211, cmd, acx).
+   - What is left of the join time is scanning: ~2.7 s from firmware boot to
+     auth at boot; when wpa_supplicant starts right after the firmware it
+     sometimes scans twice (~5.5 s apart) before joining.
    The uImage is 7.77 MiB, ~240 KiB short of `boot1`'s 8 MiB (phase 7).
 4. **Display.** omapdrm, DPI, ported Tianma panel driver, LM3530 backlight;
    `nest-status` on `/dev/fb0`.

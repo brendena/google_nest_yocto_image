@@ -17,6 +17,7 @@ SRC_URI = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${PV}.tar.xz \
     file://0005-leds-lm3530-probe-from-the-device-tree.patch \
     file://0006-Input-add-Avago-ADBS-A320-A350-ring-driver.patch \
     file://0007-phy-twl4030-usb-power-cycle-a-PHY-left-powered-up.patch \
+    file://0008-wlcore-wl12xx-warm-up-the-station-role-on-wl127x.patch \
     file://omap3-nest-j49.dts \
     file://omap3-nest-j49-pinmux.dtsi \
     file://nest-mainline.cfg \
