@@ -151,6 +151,13 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
      exactly; stock's timings (7.18 MHz, 320x320, 60 Hz), syncs and DE
      active low, data on the falling edge. Everything runs from the panel's
      enable, after the pixel clock starts, as stock did. Reads ID 68 45 01.
+   - HSYNC/VSYNC must change on the rising edge, opposite the data (stock's
+     DISPC_POL_FREQ 0x0000f000, ONOFF = 0; mainline now 0x0003f000 via
+     DRM_BUS_FLAG_SYNC_DRIVE_POSEDGE). With them on the falling edge too,
+     the panel took its first frame and then kept showing it from GRAM, even
+     across a reset: the screen looked right but never updated. Found by
+     diffing DISPC/DSS/clock registers between the two kernels on the
+     board (`/dev/mem`); everything else matched.
    - Backlight (patch 0005): LM3530 on I2C3 0x36 probed from DT, stock's
      settings (29 mA, exponential, 2 s ramps, max 120), HWEN gpio177 as its
      `vin` fixed regulator (3 ms), under `led-backlight`:
@@ -163,10 +170,46 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
 5. **Inputs and sound.** Power button, ported ADBS-A330 driver, pwm-beeper.
    `nest-status` keeps its own 16-byte `input_event`: 32-bit ARM kernels
    still send 32-bit seconds, while musl's `time_t` is 64-bit.
+   *Done* (2026-10-21, RAM boot): ring, display press and piezo drive
+   `nest-status` unchanged (same input names). evdev and the drivers had
+   been `=m` in omap2plus, so mainline had no input devices at all.
+   - Ring (patch 0006, `avago,adbs-a330`): sensor reads as ADBS-A350 rev
+     00 on I2C2 0x57; MOTION# gpio108 level-low (threaded, oneshot; stock
+     passed IORESOURCE_IRQ_LOWEDGE, which is IRQF_TRIGGER_LOW), reset
+     gpio110, shutdown gpio101, Y axis not inverted as stock on J49.
+     Clockwise is negative as before (one test turn: -2127 / +2305).
+   - Display press: `twl4030_pwrbutton`, KEY_POWER.
+   - Piezo: `pwm-beeper` on GPT11's PWM (`gpmc_ncs6`), sys_ck, with the
+     driver enable (gpio58, active low) as its `amp-supply`.
+
+   Open: ring reports arrive every 33-40 ms (stock: 15.6 ms; the 16 ms
+   delay rounds up to 2 jiffies at HZ=100 and starts at each motion IRQ).
+   Once nest-status started without finding `pwm-beeper` (the node existed;
+   not seen again, cause unknown). The init script's `restart` races (start
+   runs before the old process exits).
 6. **Battery and /data.** MADC via IIO; mount scratch read-write once phase 2
    has passed.
 7. **NAND boot.** `nest-boot flash` the mainline image into `boot1` once all
    of the above work from RAM.
+   *Done* (2026-10-21): mainline is in `boot1` and boots by default
+   (`bootcmd` = `run nandboot1 || run nandboot0 ...`, unchanged); stock in
+   `boot0` stays the fallback if `boot1` fails to load. Flashed from the
+   NAND 2.6.37 image with `nest-boot flash` (erase, write, read-back
+   verified), whose write path is proven; mainline's partitions stay
+   read-only. Wi-Fi, display, inputs and USB all work after a NAND boot.
+   - Size: trimmed omap2plus (wired Ethernet, HID, SDHCI, spare gadget
+     functions, IPsec, tracing, perf, audit, cgroups, FAT/ext2/cramfs) and
+     XZ instead of LZMA: uImage 8.04 -> 6.80 MiB (1.2 MiB spare in boot1),
+     kernel in RAM 18.0 -> 15.6 MB.
+   - u-boot's `nboot.i` reads the size from the uImage header, so `boot1`'s
+     8 MiB is the only limit (more would run into `root1`).
+   - The 2.6.37 Yocto image is no longer on NAND; RAM-boot it
+     (`scripts/nest-usb-boot.sh gen2 build/tmp/deploy/images/nest-gen2`)
+     to change the boot order (`nest-boot stock`) or reflash, since mainline
+     cannot write the u-boot environment yet.
+
+   Open: a soft `reboot` from mainline hangs (no USB, not even the boot
+   ROM) until the display is held; 2.6.37's `reboot` works.
 8. **Yocto upgrade** (scarthgap → wrynose) becomes straightforward.
 
 ## Sources
