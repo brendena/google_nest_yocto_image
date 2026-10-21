@@ -189,6 +189,38 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
    runs before the old process exits).
 6. **Battery and /data.** MADC via IIO; mount scratch read-write once phase 2
    has passed.
+   *Done* (2026-10-21, NAND boot):
+   - Battery: `twl4030-madc` as IIO (`IIO`, `TWL4030_MADC` built in).
+     `in_voltage0_input` is the same millivolts stock's hwmon
+     `in0_battery_type` gave (x3 for the divider: 3.93-3.95 V on USB),
+     `in_voltage8_input` is VBUS. nest-status reads stock's file or, failing
+     that, the IIO device; its pages show the battery again.
+   - NAND writes checked before anything went writable, on 16 erased blocks
+     at the end of root1 (880-895, a temporary `wtest` partition): a 128 KiB
+     random pattern written by mainline is byte-for-byte (data and all OOB,
+     i.e. the legacy BCH4 codes) what 2.6.37 wrote for the same data, both
+     read back through ECC with 0 failures/0 corrections, mainline's JFFS2
+     cleanmarker OOB (`ffff 8519032008000000 ff..`) equals stock JFFS2's in
+     scratch, and a JFFS2 write/remount/verify round trip passed. root1 was
+     then compared bit-for-bit with the backup: only bit-flip noise apart
+     from the test blocks.
+   - Now writable: env0/env1 (`fw_setenv`, `nest-boot stock|yocto` work from
+     mainline), boot1 (mainline reflashes itself with `nest-boot flash`) and
+     scratch (`/data` mounted rw, survives reboots). Stock's partitions stay
+     read-only.
+   - Do not run mtd-utils 2.x `flash_erase -j` on the 2.6.37 kernel: without
+     the MEMWRITE ioctl libmtd falls back to MEMWRITEOOB, overflows its
+     cleanmarker buffer and writes the cleanmarker at OOB 0..7, over the
+     bad-block marker. That happened once here: root1 block 882 (0x6E40000)
+     now reads as bad to every kernel and u-boot. Unused area; clearing it
+     needs a raw erase (both kernels refuse to erase a bad block).
+   - `nest-boot flash` ran mainline out of memory (rootfs + image + a second
+     read-back copy in RAM, plus an 8 MB watermark boost): it now verifies by
+     streaming, and the DT command line sets
+     `sysctl.vm.watermark_boost_factor=0`.
+   - `reboot` still hangs, but panic and sysrq restarts work, so the hang is
+     in device_shutdown(). Until it is found, reboot remotely with
+     `sync; echo s u b > /proc/sysrq-trigger` (one letter per write).
 7. **NAND boot.** `nest-boot flash` the mainline image into `boot1` once all
    of the above work from RAM.
    *Done* (2026-10-21): mainline is in `boot1` and boots by default

@@ -54,11 +54,16 @@
 /*
  * TWL4030 MADC. Despite the generic driver's label, ADCIN0 is the Nest's
  * battery through a 1:3 divider: stock nlReadBatteryLevel() reads
- * in0_battery_type and computes volts = value * 3 / 1000.
+ * in0_battery_type and computes volts = value * 3 / 1000. On the mainline
+ * kernel the same millivolts come from the twl4030-madc IIO device as
+ * in_voltageN_input; ADCIN8 is VBUS on both.
  */
 #define MADC_DIR		"/sys/class/hwmon/hwmon0/device"
 #define BATTERY_ADC		MADC_DIR "/in0_battery_type"
 #define VBUS_ADC		MADC_DIR "/in8_vbus"
+#define BATTERY_CHANNEL		0
+#define VBUS_CHANNEL		8
+#define IIO_DIR			"/sys/bus/iio/devices"
 #define VBUS_PRESENT_MV		4000
 
 #define STATE_DIR		"/data/nest-status"
@@ -338,6 +343,43 @@ static int read_int(const char *path)
 	return v;
 }
 
+/* IIO directory of the TWL4030 MADC (mainline), empty when there is none. */
+static char madc_iio[64];
+
+static void madc_find(void)
+{
+	DIR *d = opendir(IIO_DIR);
+	struct dirent *e;
+	char path[300], name[64];
+	FILE *f;
+
+	if (!d)
+		return;
+	while (!madc_iio[0] && (e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), IIO_DIR "/%s/name", e->d_name);
+		f = fopen(path, "r");
+		if (!f)
+			continue;
+		if (fgets(name, sizeof(name), f) && strstr(name, "madc"))
+			snprintf(madc_iio, sizeof(madc_iio), IIO_DIR "/%s", e->d_name);
+		fclose(f);
+	}
+	closedir(d);
+}
+
+/* Millivolts at a MADC input: stock's hwmon file, else mainline's IIO. */
+static int madc_mv(const char *hwmon, int channel)
+{
+	char path[96];
+
+	if (access(hwmon, R_OK) == 0 || !madc_iio[0])
+		return read_int(hwmon);
+	snprintf(path, sizeof(path), "%s/in_voltage%d_input", madc_iio, channel);
+	return read_int(path);
+}
+
 /*
  * Rough charge left from battery voltage, using a typical Li-ion resting
  * curve. Only an estimate: voltage sags under load and rises while charging.
@@ -399,8 +441,8 @@ static void gather(int sock, struct status *st)
 	st->mem_free_kb = meminfo_kb("MemFree") + meminfo_kb("Buffers") +
 			  meminfo_kb("Cached");
 
-	st->battery_mv = read_int(BATTERY_ADC) * 3;
-	st->vbus_mv = read_int(VBUS_ADC);
+	st->battery_mv = madc_mv(BATTERY_ADC, BATTERY_CHANNEL) * 3;
+	st->vbus_mv = madc_mv(VBUS_ADC, VBUS_CHANNEL);
 
 	if (uname(&un) == 0)
 		snprintf(st->kernel, sizeof(st->kernel), "Linux %s", un.release);
@@ -670,6 +712,7 @@ int main(int argc, char **argv)
 	beeper = input_open(BEEPER_NAME, O_WRONLY);
 
 	backlight_find(&bl);
+	madc_find();
 	level = backlight_get(&bl);
 	step = bl.max > 0 && level >= 0 ?
 	       (level * BRIGHTNESS_STEPS + bl.max / 2) / bl.max : BRIGHTNESS_STEPS;

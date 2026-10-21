@@ -35,15 +35,18 @@ flash() {
     [ "$magic" = 27051956 ] || die "$file is not a uImage (magic $magic)"
     size=$(wc -c < "$file")
     [ "$size" -le $((8 * 1024 * 1024)) ] || die "$file is larger than boot1"
-    want=$(sha256sum "$file" | cut -d' ' -f1)
+    # nandwrite -p pads the last page with 0xff: compare whole pages.
+    pages=$(( (size + 2047) / 2048 * 2048 ))
+    want=$( { cat "$file"; dd if=/dev/zero bs=$((pages - size)) count=1 2>/dev/null |
+              tr '\000' '\377'; } | sha256sum | cut -d' ' -f1)
 
     flash_erase $BOOT1 0 0 > /dev/null || die "erase failed"
     nandwrite -q -p $BOOT1 "$file" || die "write failed"
 
-    pages=$(( (size + 2047) / 2048 * 2048 ))
-    nanddump -q --bb=skipbad -l $pages -f /tmp/nest-boot.rb $BOOT1 || die "read-back failed"
-    got=$(dd if=/tmp/nest-boot.rb bs=$size count=1 2>/dev/null | sha256sum | cut -d' ' -f1)
-    rm -f /tmp/nest-boot.rb
+    # Verify by streaming: the root filesystem and FILE are already in RAM,
+    # and a second copy of the image there ran the mainline kernel out of
+    # memory.
+    got=$(nanddump -q --bb=skipbad -l $pages $BOOT1 | sha256sum | cut -d' ' -f1)
     [ "$got" = "$want" ] || die "read-back mismatch: boot1 is not usable, run 'nest-boot stock'"
     echo "boot1 written and verified ($size bytes)"
 }

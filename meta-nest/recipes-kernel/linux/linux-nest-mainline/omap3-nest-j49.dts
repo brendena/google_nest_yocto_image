@@ -26,9 +26,11 @@
 		 * Put ahead of the bootloader's command line
 		 * (ARM_ATAG_DTB_COMPAT_CMDLINE_EXTEND). Bring-up only: keep the
 		 * clocks and regulators the bootloader left on, since nothing
-		 * here claims them yet.
+		 * here claims them yet. No watermark boost: on 64 MB its 8 MB
+		 * of extra reserve pushed both OOMs seen so far (initramfs
+		 * unpack, nest-boot flash) over the edge.
 		 */
-		bootargs = "clk_ignore_unused regulator_ignore_unused";
+		bootargs = "clk_ignore_unused regulator_ignore_unused sysctl.vm.watermark_boost_factor=0";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -286,10 +288,11 @@
  * no R/B GPIO, so the driver polls the status register. No on-flash BBT:
  * bad blocks are scanned from the markers at boot, as stock did.
  *
- * Every partition is read-only (phase 2 of docs/mainline-port.md): the
- * kernel refuses writes, erases and bad-block marking until the reads
- * have been checked against the NAND backup. Same names and order as
- * stock, so mtd0..mtd14 keep their numbers.
+ * Writable: env0/env1 (fw_setenv), boot1 (this kernel, nest-boot flash)
+ * and scratch (/data). Writes were checked in phase 6: a block written here
+ * is byte-for-byte what 2.6.37 writes, ECC and JFFS2 cleanmarkers included.
+ * Stock's partitions stay read-only. Same names and order as stock, so
+ * mtd0..mtd14 keep their numbers.
  */
 &gpmc {
 	ranges = <0 0 0x30000000 0x1000000>;	/* CS0: 16 MiB window */
@@ -348,12 +351,10 @@
 			partition@340000 {
 				label = "env0";
 				reg = <0x340000 0x60000>;
-				read-only;
 			};
 			partition@3a0000 {
 				label = "env1";
 				reg = <0x3a0000 0x60000>;
-				read-only;
 			};
 			partition@400000 {
 				label = "boot0";
@@ -368,7 +369,6 @@
 			partition@3a00000 {
 				label = "boot1";
 				reg = <0x3a00000 0x800000>;
-				read-only;
 			};
 			partition@4200000 {
 				label = "root1";
@@ -398,7 +398,6 @@
 			partition@a400000 {
 				label = "scratch";
 				reg = <0xa400000 0x5c00000>;
-				read-only;
 			};
 		};
 	};
