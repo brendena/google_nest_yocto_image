@@ -14,6 +14,8 @@ and up again recovers it.
 Power it down at probe when it is found powered up, so that the
 runtime resume that follows brings it up from scratch.
 
+Upstream-Status: Pending
+
 --- a/drivers/phy/ti/phy-twl4030-usb.c
 +++ b/drivers/phy/ti/phy-twl4030-usb.c
 @@ -746,6 +746,20 @@

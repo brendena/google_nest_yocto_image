@@ -15,6 +15,8 @@ Add WLCORE_QUIRK_STA_ROLE_WARMUP: on the first join after the firmware
 booted, start and stop a station role before the real one. Set it for
 wl127x PG20, the chip it was seen on.
 
+Upstream-Status: Pending
+
 --- a/drivers/net/wireless/ti/wl12xx/main.c
 +++ b/drivers/net/wireless/ti/wl12xx/main.c
 @@ -658,7 +658,8 @@

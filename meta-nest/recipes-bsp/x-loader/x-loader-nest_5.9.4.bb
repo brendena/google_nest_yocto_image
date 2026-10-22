@@ -8,7 +8,7 @@ inherit deploy nest-legacy-toolchain
 # The tree has no COPYING file, so the GPL notice in lib/board.c is used instead.
 SRC_URI = "git://nest-open-source.googlesource.com/nest-learning-thermostat/5.9.4/x-loader;protocol=https;branch=master"
 SRCREV = "9b7bb7281b715544e6f5201390d8dac416a4a494"
-S = "${WORKDIR}/git/x-loader"
+S = "${UNPACKDIR}/${BP}/x-loader"
 
 COMPATIBLE_MACHINE = "nest-gen1|nest-gen2"
 PACKAGE_ARCH = "${MACHINE_ARCH}"

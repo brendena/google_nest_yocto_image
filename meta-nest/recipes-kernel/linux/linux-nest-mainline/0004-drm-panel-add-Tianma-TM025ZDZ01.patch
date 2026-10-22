@@ -7,6 +7,8 @@ RGB888 over DPI. The init sequence and timings are the ones Nest's
 2.6.37 omapdss driver uses, with the register values it computes for
 this mode written out.
 
+Upstream-Status: Pending
+
 --- a/drivers/gpu/drm/panel/Kconfig
 +++ b/drivers/gpu/drm/panel/Kconfig
 @@ -1070,6 +1070,17 @@

@@ -1,0 +1,24 @@
+From: Brenden <anotherPerson123123@proton.me>
+Subject: [PATCH] ARM: gen-mach-types: do not embed the source path
+
+mach-types.h records the file it was generated from, and with an
+out-of-tree build (O=) that is the absolute path of the source tree.
+The header then differs between build machines, and build systems that
+check packaged sources for build paths (Yocto's buildpaths QA, fatal
+since 6.0) reject it. Keep the path from arch/ on.
+
+Upstream-Status: Pending
+
+--- a/arch/arm/tools/gen-mach-types
++++ b/arch/arm/tools/gen-mach-types
+@@ -24,7 +24,9 @@
+ 
+ END	{
+ 	  printf("/*\n");
+-	  printf(" * This was automagically generated from %s!\n", FILENAME);
++	  src = FILENAME
++	  sub(/^.*\/arch\//, "arch/", src)
++	  printf(" * This was automagically generated from %s!\n", src);
+ 	  printf(" * Do NOT edit\n");
+ 	  printf(" */\n\n");
+ 	  printf("#ifndef __ASM_ARM_MACH_TYPE_H\n");

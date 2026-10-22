@@ -11,6 +11,8 @@ led-backlight can use it as a panel backlight.
 Used by the Nest Learning Thermostat (2nd generation), whose LCD
 backlight is an LM3530 on I2C3.
 
+Upstream-Status: Pending
+
 --- a/drivers/leds/leds-lm3530.c
 +++ b/drivers/leds/leds-lm3530.c
 @@ -18,6 +18,8 @@

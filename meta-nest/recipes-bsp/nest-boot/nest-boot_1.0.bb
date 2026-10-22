@@ -6,11 +6,11 @@ LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
 SRC_URI = "file://nest-boot file://fw_env.config"
-S = "${WORKDIR}"
+S = "${UNPACKDIR}"
 
 RDEPENDS:${PN} = "busybox mtd-utils u-boot-fw-utils"
 
 do_install() {
-    install -D -m 0755 ${WORKDIR}/nest-boot ${D}${sbindir}/nest-boot
-    install -D -m 0644 ${WORKDIR}/fw_env.config ${D}${sysconfdir}/fw_env.config
+    install -D -m 0755 ${UNPACKDIR}/nest-boot ${D}${sbindir}/nest-boot
+    install -D -m 0644 ${UNPACKDIR}/fw_env.config ${D}${sysconfdir}/fw_env.config
 }

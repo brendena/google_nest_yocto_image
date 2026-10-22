@@ -18,7 +18,7 @@ SRC_URI = "git://nest-open-source.googlesource.com/nest-learning-thermostat/6.0/
     file://nest-stock-2.6.37.config \
 "
 SRCREV = "3a9d41e77dffc59658d2e7b4180fba44cf2a0975"
-S = "${WORKDIR}/git/linux"
+S = "${UNPACKDIR}/${BP}/linux"
 
 LINUX_VERSION = "2.6.37"
 PV = "${LINUX_VERSION}+git"
@@ -44,7 +44,7 @@ do_configure:prepend() {
     # partition with scripts/extract-ikconfig). Out-of-tree modules built for
     # the stock kernel, like its compat-wireless Wi-Fi stack, only pass the
     # modversions check if every symbol they import has the same CRC here.
-    cp ${WORKDIR}/nest-stock-2.6.37.config ${B}/.config
+    cp ${UNPACKDIR}/nest-stock-2.6.37.config ${B}/.config
 
     # Deviations from stock, none of which change an exported symbol's CRC:
     # - CDC-ACM and CDC-ECM in Nest's dynamic composite gadget: /dev/ttyGS0

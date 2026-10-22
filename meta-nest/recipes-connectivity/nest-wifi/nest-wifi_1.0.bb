@@ -9,7 +9,7 @@ system-config; the stock calibrator, which can rewrite it, is never run."
 LICENSE = "CLOSED"
 
 SRC_URI = "file://nest-wifi.init"
-S = "${WORKDIR}"
+S = "${UNPACKDIR}"
 
 # Where nest-extract-stock-wifi.sh puts the files (build/stock-wifi).
 NEST_STOCK_WIFI_DIR ?= "${TOPDIR}/stock-wifi"
@@ -51,7 +51,7 @@ do_install() {
     ln -sf /media/system-config/wl12xx-nvs.bin $fw/wl1271-nvs.bin
 
     install -d ${D}${sysconfdir}/init.d
-    install -m 0755 ${WORKDIR}/nest-wifi.init ${D}${sysconfdir}/init.d/nest-wifi
+    install -m 0755 ${UNPACKDIR}/nest-wifi.init ${D}${sysconfdir}/init.d/nest-wifi
 }
 
 FILES:${PN} += "${nonarch_base_libdir}/nest-wifi ${nonarch_base_libdir}/firmware"
@@ -71,7 +71,7 @@ do_install:nest-mainline() {
     ln -sf /media/system-config/wl12xx-nvs.bin $fw/wl127x-nvs.bin
 
     install -d ${D}${sysconfdir}/init.d ${D}${sysconfdir}/modprobe.d
-    install -m 0755 ${WORKDIR}/nest-wifi-mainline.init ${D}${sysconfdir}/init.d/nest-wifi
+    install -m 0755 ${UNPACKDIR}/nest-wifi-mainline.init ${D}${sysconfdir}/init.d/nest-wifi
     # Keep mdev (coldplug and hotplug) from loading it before the NVS is
     # mounted; nest-wifi loads it by name.
     echo "blacklist wlcore_sdio" > ${D}${sysconfdir}/modprobe.d/nest-wifi.conf

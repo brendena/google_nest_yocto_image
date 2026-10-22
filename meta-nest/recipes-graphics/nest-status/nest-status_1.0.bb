@@ -7,7 +7,7 @@ LICENSE = "GPL-2.0-only"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171dd6425610833a22dbe6"
 
 SRC_URI = "file://nest-status.c file://font8x16.h file://nest-status.init"
-S = "${WORKDIR}"
+S = "${UNPACKDIR}"
 
 inherit update-rc.d
 INITSCRIPT_NAME = "nest-status"
@@ -19,5 +19,5 @@ do_compile() {
 
 do_install() {
     install -D -m 0755 nest-status ${D}${bindir}/nest-status
-    install -D -m 0755 ${WORKDIR}/nest-status.init ${D}${sysconfdir}/init.d/nest-status
+    install -D -m 0755 ${UNPACKDIR}/nest-status.init ${D}${sysconfdir}/init.d/nest-status
 }

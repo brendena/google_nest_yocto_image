@@ -7,10 +7,13 @@ PIDFILE=/run/udhcpd-usb0.pid
 
 case "$1" in
 start)
-    ifconfig lo 127.0.0.1 up
+    # busybox ip, not ifconfig: wrynose's busybox no longer builds ifconfig.
+    # Bringing lo up gives it 127.0.0.1.
+    ip link set lo up
     # Mainline builds the gadget in configfs; the 2.6.37 kernel has it built in.
     [ -x /usr/sbin/nest-usb-gadget ] && /usr/sbin/nest-usb-gadget
-    if ! ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up; then
+    if ! { ip addr flush dev usb0 && ip addr add 192.168.7.2/24 dev usb0 &&
+           ip link set usb0 up; } 2>/dev/null; then
         echo "nest-usb-net: no usb0 (no ECM function in the USB gadget?)" >&2
         exit 1
     fi
@@ -18,7 +21,7 @@ start)
     ;;
 stop)
     start-stop-daemon -K -q -p $PIDFILE
-    ifconfig usb0 down 2>/dev/null
+    ip link set usb0 down 2>/dev/null
     ;;
 restart)
     $0 stop

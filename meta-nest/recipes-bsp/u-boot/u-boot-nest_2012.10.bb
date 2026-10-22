@@ -12,7 +12,7 @@ PROVIDES = "virtual/bootloader"
 # its own repo and pointing SRC_URI there will make fetches far faster.
 SRC_URI = "git://github.com/exploiteers/NestDFUAttack.git;protocol=https;branch=master"
 SRCREV = "930b834b7f1f082b8761aa5c5af765b4b3e99dc9"
-S = "${WORKDIR}/git/Dev/u-boot"
+S = "${UNPACKDIR}/${BP}/Dev/u-boot"
 
 COMPATIBLE_MACHINE = "nest-gen1|nest-gen2"
 PACKAGE_ARCH = "${MACHINE_ARCH}"

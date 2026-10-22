@@ -10,6 +10,8 @@ kernel set it through ext_clock = false in the board's hsmmc info.
 
 Set it from the quirk table, as for the N9/N950 and others.
 
+Upstream-Status: Inappropriate [board specific]
+
 --- a/arch/arm/mach-omap2/pdata-quirks.c
 +++ b/arch/arm/mach-omap2/pdata-quirks.c
 @@ -511,6 +511,7 @@

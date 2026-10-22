@@ -18,12 +18,13 @@ SRC_URI = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${PV}.tar.xz \
     file://0006-Input-add-Avago-ADBS-A320-A350-ring-driver.patch \
     file://0007-phy-twl4030-usb-power-cycle-a-PHY-left-powered-up.patch \
     file://0008-wlcore-wl12xx-warm-up-the-station-role-on-wl127x.patch \
+    file://0009-ARM-gen-mach-types-do-not-embed-the-source-path.patch \
     file://omap3-nest-j49.dts \
     file://omap3-nest-j49-pinmux.dtsi \
     file://nest-mainline.cfg \
 "
 SRC_URI[sha256sum] = "5bd9acdc82ec5efc3790ae840e5aaa40dfde7efff261cf6dde902dc570acf98c"
-S = "${WORKDIR}/linux-${PV}"
+S = "${UNPACKDIR}/linux-${PV}"
 
 COMPATIBLE_MACHINE = "nest-mainline"
 
@@ -46,23 +47,23 @@ KERNEL_EXTRA_ARGS += "CONFIG_INITRAMFS_COMPRESSION_XZ=y"
 do_configure:prepend() {
     # The board DT lives in the layer; omap3-nest-j49-pinmux.dtsi is generated
     # from the stock pad dump by gen-j49-pinmux.py.
-    install -m 0644 ${WORKDIR}/omap3-nest-j49.dts ${WORKDIR}/omap3-nest-j49-pinmux.dtsi ${DTS_DIR}/
+    install -m 0644 ${UNPACKDIR}/omap3-nest-j49.dts ${UNPACKDIR}/omap3-nest-j49-pinmux.dtsi ${DTS_DIR}/
     grep -q 'omap3-nest-j49.dtb' ${DTS_DIR}/Makefile || \
         sed -i 's/^\(\tomap3-n9.dtb \\\)$/\1\n\tomap3-nest-j49.dtb \\/' ${DTS_DIR}/Makefile
     grep -q 'omap3-nest-j49.dtb' ${DTS_DIR}/Makefile || bbfatal "could not add omap3-nest-j49.dtb to the DT Makefile"
 
     oe_runmake -C ${S} O=${B} omap2plus_defconfig
-    ${S}/scripts/kconfig/merge_config.sh -m -O ${B} ${B}/.config ${WORKDIR}/nest-mainline.cfg
+    ${S}/scripts/kconfig/merge_config.sh -m -O ${B} ${B}/.config ${UNPACKDIR}/nest-mainline.cfg
 }
 
 do_configure:append() {
     # merge_config only warns when an option doesn't stick; fail instead. An
     # option that should be off may also vanish when its dependency is off.
     bad=""
-    for opt in $(sed -n 's/^\(CONFIG_[A-Z0-9_]*\)=.*/\1/p' ${WORKDIR}/nest-mainline.cfg); do
-        grep -qxF "$(grep "^$opt=" ${WORKDIR}/nest-mainline.cfg)" ${B}/.config || bad="$bad $opt"
+    for opt in $(sed -n 's/^\(CONFIG_[A-Z0-9_]*\)=.*/\1/p' ${UNPACKDIR}/nest-mainline.cfg); do
+        grep -qxF "$(grep "^$opt=" ${UNPACKDIR}/nest-mainline.cfg)" ${B}/.config || bad="$bad $opt"
     done
-    for opt in $(sed -n 's/^# \(CONFIG_[A-Z0-9_]*\) is not set$/\1/p' ${WORKDIR}/nest-mainline.cfg); do
+    for opt in $(sed -n 's/^# \(CONFIG_[A-Z0-9_]*\) is not set$/\1/p' ${UNPACKDIR}/nest-mainline.cfg); do
         ! grep -q "^$opt=" ${B}/.config || bad="$bad $opt"
     done
     [ -z "$bad" ] || bbfatal "config fragment options that did not stick:$bad"

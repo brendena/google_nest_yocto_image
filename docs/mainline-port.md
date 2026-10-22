@@ -262,6 +262,38 @@ u-boot blanks `console=` anyway when booting from NAND. Plan:
    (A soft `reboot` after a RAM boot used to lose USB until the display
    was held; fixed by patch 0007, see phase 6.)
 8. **Yocto upgrade** (scarthgap → wrynose) becomes straightforward.
+   *Done* (2026-10-21): wrynose 6.0 LTS, tag yocto-6.0.4. There is no
+   combined poky repository after 5.2, so the build uses three checkouts:
+   `openembedded-core`, `bitbake` and `meta-yocto` (for `meta-poky`), next
+   to the old `poky`. Build directory `build-wrynose` (downloads shared
+   with `build/downloads`):
+
+       export PATH=$PWD/host-tools/usr/bin:$PATH   # chrpath, diffstat, lz4
+       source openembedded-core/oe-init-build-env build-wrynose
+       bitbake nest-image-initramfs virtual/kernel u-boot-nest x-loader-nest
+
+   The image has the same packages as before (busybox 1.37, musl 1.2.6,
+   wpa_supplicant 2.11, dropbear 2025.89, ...) and everything checked on
+   the board: USB ssh, Wi-Fi first try, display, inputs, battery, rw
+   /data, fw_setenv, NTP. The dropbear host key in /data is kept.
+   u-boot and x-loader are still built with the 2008 toolchain and are
+   identical apart from their build timestamps. The 2.6.37 `nest-gen2`
+   machine is no longer built; its last images stay in `build/tmp/deploy`.
+   Changes needed:
+   - Every recipe: `${WORKDIR}` → `${UNPACKDIR}` for its files and `S`; git
+     checkouts are now `${UNPACKDIR}/${BP}`.
+   - `nest-tiny`: `DISTRO_FEATURES_OPTED_OUT = "*"` (wrynose would add
+     opengl, ptest, multiarch, ... by default).
+   - Kernel patches need `Upstream-Status:` (QA error now); the build path
+     in the generated `mach-types.h` is a `buildpaths` error now: patch 0009
+     keeps only `arch/...`.
+   - wpa_supplicant 2.11 enables OWE, which needs ECDH that the internal
+     TLS lacks: disabled with SAE, DPP and EAP-pwd.
+   - The legacy toolchain recipe overrides `uninative_changeinterp` instead
+     of removing it from `SSTATEPOSTUNPACKFUNCS` (that gave its sstate
+     tasks different signatures on re-parse).
+   - busybox 1.37 no longer builds `ifconfig`, `route` or `netstat`:
+     `nest-usb-net` uses `ip` (without it usb0 and lo stayed down).
 
 ## Sources
 

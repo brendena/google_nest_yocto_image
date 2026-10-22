@@ -8,6 +8,8 @@ an input device named "avago-adbs-a330", with GPIOs, IRQ and axis from
 the device tree, a threaded level IRQ and reports rate-limited to the
 stock 60 Hz only while the ring moves.
 
+Upstream-Status: Pending
+
 --- a/drivers/input/misc/Kconfig
 +++ b/drivers/input/misc/Kconfig
 @@ -50,6 +50,17 @@

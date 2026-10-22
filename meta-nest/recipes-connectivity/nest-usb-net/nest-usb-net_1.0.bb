@@ -6,7 +6,7 @@ LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
 SRC_URI = "file://nest-usb-net.init file://udhcpd-usb0.conf"
-S = "${WORKDIR}"
+S = "${UNPACKDIR}"
 
 inherit update-rc.d
 INITSCRIPT_NAME = "nest-usb-net"
@@ -22,11 +22,11 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 do_install() {
     install -d ${D}${sysconfdir}/init.d
-    install -m 0755 ${WORKDIR}/nest-usb-net.init ${D}${sysconfdir}/init.d/nest-usb-net
-    install -m 0644 ${WORKDIR}/udhcpd-usb0.conf ${D}${sysconfdir}/udhcpd-usb0.conf
+    install -m 0755 ${UNPACKDIR}/nest-usb-net.init ${D}${sysconfdir}/init.d/nest-usb-net
+    install -m 0644 ${UNPACKDIR}/udhcpd-usb0.conf ${D}${sysconfdir}/udhcpd-usb0.conf
 }
 
 do_install:append:nest-mainline() {
     install -d ${D}${sbindir}
-    install -m 0755 ${WORKDIR}/nest-usb-gadget ${D}${sbindir}/nest-usb-gadget
+    install -m 0755 ${UNPACKDIR}/nest-usb-gadget ${D}${sbindir}/nest-usb-gadget
 }
