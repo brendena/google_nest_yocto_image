@@ -10,6 +10,3 @@
 [submodule "poky"]
 	path = poky
 	url = https://git.yoctoproject.org/poky
-[submodule "tools/omap_loader"]
-	path = tools/omap_loader
-	url = https://github.com/ajb142/omap_loader
